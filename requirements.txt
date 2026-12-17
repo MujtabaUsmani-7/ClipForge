@@ -1,0 +1,8 @@
+# Web server:
+Flask>=3.0,<4.0
+# Phase 3 (speech, audio and video analysis):
+faster-whisper
+opencv-python>=4.8,<5
+numpy
+# Optional: download a YouTube link the user owns or has permission to clip.
+yt-dlp

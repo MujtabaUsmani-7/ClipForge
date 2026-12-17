@@ -1,0 +1,268 @@
+# ClipForge – AI video clipping website (runs on your own computer)
+
+Finds the most engaging moments in a long video and exports them as vertical (9:16) or landscape (16:9)
+MP4 clips with subtitles, automatic framing, an optional blurred or black background for full-frame short
+videos, and a credit/disclaimer for the original creator.
+Free: no paid API is required, no account is required, and the core analysis runs locally.
+
+Optional extras, all off until you choose them:
+* **YouTube link import** - paste a link to a video you own or have permission to clip, and ClipForge
+  downloads it and runs the normal analysis. Uploading the original file always works best.
+* **Viral clip AI** - a free local Ollama model, or your own OpenAI-compatible key, reviews candidate
+  moments for hook/emotion/payoff and writes a title and hook for each clip. Local scoring is always
+  the fallback.
+* **YouTube publishing** - connect your own channel with Google sign-in and upload rendered clips,
+  with the creator credit already in the description. Private by default.
+
+---------------------------------------------------------------------------
+## A. Installation on Windows (about 10 minutes, one time)
+
+### Step 1 – Install Python 3.12
+1. Go to https://www.python.org/downloads/windows/ and download **Python 3.12** (Windows installer, 64-bit).
+2. Run it. On the FIRST screen tick **"Add python.exe to PATH"**, then click Install Now.
+   (Do not use Python 3.13 or newer - some packages do not support it yet.)
+
+### Step 2 – Install FFmpeg (the video engine)
+1. Download **ffmpeg-release-essentials.zip** from https://www.gyan.dev/ffmpeg/builds/
+   (it must be the "essentials" build - it includes subtitle support).
+2. Open the zip, then open its `bin` folder.
+3. Inside the video-clipper folder create a new folder named `ffmpeg`.
+4. Copy `ffmpeg.exe` and `ffprobe.exe` into it:
+       video-clipper\ffmpeg\ffmpeg.exe
+       video-clipper\ffmpeg\ffprobe.exe
+
+### Step 3 – Set up ClipForge
+Double-click **setup_windows.bat**. It creates a private Python environment, installs everything and runs a
+self-test. This downloads several hundred MB, so it can take a few minutes. Wait until you see
+"Everything works" (or read the message it prints).
+
+### Step 4 – Start ClipForge
+Double-click **run_windows.bat**. Your browser opens at http://127.0.0.1:5000.
+Close the black window (or press Ctrl+C) to stop it.
+
+(Prefer typing commands? Open Command Prompt in this folder and run:
+ py -3.12 -m venv venv  ->  venv\Scripts\activate  ->  pip install -r requirements.txt  ->  python app.py)
+
+---------------------------------------------------------------------------
+## B. Using the website
+1. **Add your video** - upload the video file, or paste a YouTube link and press **Download and create clips**.
+   The link preview fills in the creator's name and link automatically. You can download the source at
+   **Best available (up to 1080p)**, **720p** or **480p**; lower quality downloads are smaller and faster.
+   Downloading a link is optional and only allowed when you own the video or have permission to clip it;
+   the original file always works best.
+   **Recent videos** - every video still on this computer appears in the **Recent videos on this computer**
+   list. After a reload or restart, ClipForge restores your last video automatically (preview, creator credit
+   and source link). Select any row and press **Clip this again**. If that video was already analysed, a
+   **Create clips from saved analysis** button appears, which rebuilds suggestions from the saved transcript
+   and signals without downloading or transcribing the video again. The permission checkbox is never
+   restored automatically - confirm it each time. Files still follow the 24-hour automatic cleanup.
+2. **Credit the creator** - enter the original creator's name and tick the permission box.
+3. **Choose a format** - Short Video (9:16) or Landscape Video (16:9).
+4. **Configure** - number of clips, duration, clip quality (1080p, 720p or 480p), subtitle style, speech accuracy, spoken language
+   (leave **Auto-detect** unless the subtitles come out in the wrong language). For short videos, **Short-video background**
+   chooses the layout: **Crop to fill the frame** follows the speaker, **Whole video on a blurred background** keeps the full
+   wide shot centred on a soft blurred fill, and **Whole video on a black background** puts it on solid black. Under
+   **More options** you can also set the **Pan style** (Calm / Natural / Dynamic), which controls how often the virtual
+   camera is allowed to move when cropping.
+5. **Find Best Clips** - watch the real progress. A small card in the bottom-right corner keeps showing the running job
+   on every step, with its own **Cancel** button, and it is still there if you reload the page. You can also press Cancel
+   in the progress panel at any time.
+6. **Render** the clips you like, preview them, then download MP4s or a ZIP. **Edit · cut & crop** reopens any clip to
+   trim, split, crop or change the camera.
+   The editor has a **cut timeline**: drag the two handles to set the clip start and end, click the timeline to move the
+   playhead, and press **Start at playhead / End at playhead** to snap an edge to it. **Split in two here** turns the clip
+   into two separate clips at the playhead (each part must be at least 3 seconds); manual camera keyframes move with each
+   part, so both halves keep the pan at the same moments.
+   On a rendered clip, **Edit cut / crop** opens the same editor, so the cut and camera can be changed after the first
+   render and the clip can be rendered again.
+   In **Edit** you can choose how the camera works for short videos:
+   - **Follow the speaker (cut at pauses)** - holds a steady shot and cuts to the new speaker at the next pause or sentence
+     start (default). It never slides across the room between two people.
+   - **Manual pan (keyframes)** - place the camera yourself: move the Playhead, drag the box, and every position is
+     saved as a keyframe. Two or more keyframes make a smooth pan that eases in and out; one keyframe makes a steady
+     crop. Click a keyframe chip to jump to it, or the small × to delete it.
+   - **Fixed position** - a steady crop; drag the box anywhere.
+   - **Stacked** - for two-person videos, shows one speaker above the other so the camera never moves.
+   - **Zoom + drag** - cut away captions or text that are already burned into your source video. The buttons
+     "Hide captions at the bottom" / "Hide text at the top" do this in one click, and the camera still follows the speaker.
+   When the short-video background is set to **Whole video on a blurred/black background**, the Edit window also shows a
+   **Background behind the whole video** choice, so one clip can use a different fill from the rest. Moving the crop box in
+   that mode switches the clip back to a crop (fixed or manual), and **Reset** restores the full blurred/black layout.
+   Use "Copy description" for a ready-made caption that credits the original creator.
+7. **Want both short and long clips?** After the first set appears, use the **Short clips · 9:16 / Long clips · 16:9**
+   switch at the top of the results. Selecting the other type creates it from the same downloaded video using the
+   saved transcript and signals - no re-download and no re-transcription. Your first set is kept, so you can switch
+   back at any time.
+8. **Want more suggestions?** Press **Get more clips** to add up to 5 new moments from the same video without removing
+   the ones already shown. **Regenerate suggestions** replaces the current set with a different one instead. Both
+   reuse the saved analysis, so nothing is downloaded or transcribed again, and both stop at 50 suggestions.
+9. **Optional:** if you connected YouTube, press **Publish to YouTube** on a rendered clip. Check the title,
+   keep the creator credit in the description, choose Private/Unlisted/Public, then upload. ClipForge shows real
+   upload progress.
+
+First analysis downloads the speech model once (needs internet): tiny 75 MB, base 145 MB, small 480 MB.
+Tip: try a 3-5 minute video first. Speech recognition uses your CPU and takes time on long videos.
+
+Everything optional - YouTube publishing, the viral clip AI, and deleting local files - lives behind the
+**Settings** button in the top-right corner, so it never sits between Step 1 and choosing 9:16 or 16:9.
+
+---------------------------------------------------------------------------
+## C. Troubleshooting
+Run **python selftest.py** (inside the activated environment) - it tells you exactly what is missing.
+
+| Problem | Solution |
+|---|---|
+| `Failed to build 'av'` during install | You are using a Python that is too new. Install Python 3.12, delete the `venv` folder, run setup_windows.bat again. |
+| "No Python at ..." when starting | The `venv` folder was made with a Python you removed. Delete `venv`, run setup_windows.bat. |
+| Red banner: FFmpeg not installed | Do Installation Step 2. The two files must be in `video-clipper\ffmpeg\`. |
+| Error mentions "subtitle support" / "No such filter: ass" | You have the wrong FFmpeg build. Use "release essentials" from gyan.dev. |
+| "Could not load the speech model" | The first run needs internet to download it. Check your connection and try again. |
+| Transcribing seems stuck at "loading model" | It is downloading the model (up to 480 MB). Wait a few minutes. |
+| Very slow transcription | Choose "Fast - tiny" under Speech accuracy, or test with a shorter video. |
+| First render pauses for a minute | Windows is building its font cache. This only happens once. |
+| "This video has no audio track" | ClipForge needs speech/audio to find highlights. |
+| "Address already in use" | ClipForge is already running in another window, or change PORT in config.py. |
+| The crop points at a wall / the wrong person | Open **Edit** on that clip. Click **Re-detect speaker**, or switch Camera to **Fixed position** and drag the box onto the speaker. |
+| I want a specific pan that the automatic camera does not do | In **Edit**, set Camera to **Manual pan (keyframes)**. Move the playhead, drag the box at each moment, then Save and render again. Use two or more keyframes for a pan, one for a steady crop. |
+| I already rendered the clip but need a different crop or length | Press **Edit cut / crop** on the rendered clip, change the framing or the cut, then render it again. Use **Split in two here** to turn one long clip into two shorter ones. |
+| Camera moves when you do not want it to | Set "Camera when cropping" to **Fixed position** (or **Stacked** for two speakers) in Step 3, or set **Pan style** to **Calm**, or change it per clip in Edit. |
+| I want the whole wide video on a blurred or black background (like TV clips in Shorts) | In Step 3 set **Short-video background** to **Whole video on a blurred background** or **Whole video on a black background**. Nothing is cropped out. You can override the fill for a single clip in Edit. |
+| The blurred/black version still crops | The clip has a saved camera position, manual keyframes or an old render. Open **Edit** and press **Reset** (or choose another camera mode) so it uses the whole picture again. |
+| The camera cuts to a person too early/late | It cuts at the next pause or sentence start. Adjust the clip's start/end in Edit, or use Fixed position for a completely steady crop. |
+| Out of disk space | Open **Settings** (top-right) and click "Delete my uploaded videos and clips now". |
+| Viral AI says "not configured" | Open **Settings** (top-right) and go to the Viral clip AI card. For Ollama, start Ollama and make sure the model name is pulled. For a hosted service, check the server address, model and key. Press "Test connection". |
+| Ollama test is slow or fails | Run `ollama serve` in a terminal and `ollama pull llama3.1` once. The first answer loads the model into memory and can take a minute. |
+| "YouTube link downloading needs yt-dlp" | Run `venv\Scripts\python -m pip install yt-dlp`, or run `setup_windows.bat` again. |
+| YouTube download says "sign in to confirm you're not a bot" | YouTube is blocking automated downloads for now. Try later, update yt-dlp, or upload the original file. |
+| YouTube download says private / age-restricted / members-only | ClipForge cannot fetch those without a sign-in. Upload the original file instead. |
+| YouTube button says "not configured" | Complete section D4 and restart ClipForge. The redirect URI must match exactly. |
+| Google says "redirect_uri_mismatch" | In Google Cloud, add `http://127.0.0.1:5000/oauth/youtube/callback` exactly, or the port you use, to the OAuth client. |
+| YouTube upload fails with quota | The daily YouTube Data API quota for your Google Cloud project is used up. Try again tomorrow or use another project. |
+| YouTube upload says upload permission missing | Disconnect, connect again, and accept the upload permission on Google's consent screen. |
+
+---------------------------------------------------------------------------
+## D. Settings you can change in config.py
+MAX_UPLOAD_MB, MAX_VIDEO_HOURS, WHISPER_MODEL (default speech model), WHISPER_LANGUAGE (e.g. "en", "ur"; None = automatic),
+PORT, OPEN_BROWSER, FILE_MAX_AGE_HOURS (files are auto-deleted after this many hours).
+A 6-hour video needs roughly 1.5 GB of free RAM for speech recognition.
+
+## D2. Optional: clip straight from a YouTube link
+ClipForge can download a YouTube video for you and run the normal analysis, so a link alone is enough.
+This is optional and relies on the separate `yt-dlp` tool (installed by `setup_windows.bat`).
+
+**Only use this for a video you own or have permission to clip.** Downloading videos you do not own may
+break YouTube's terms and the owner's rights. The app requires the permission checkbox, but you are
+responsible for being honest about it.
+
+How to use it:
+1. Paste the YouTube link and press **Paste Link**.
+2. Fill in the original creator name and tick the permission box.
+3. Choose a download quality if you want a smaller file: **Best available (up to 1080p)**, **720p** or **480p**.
+   This only affects the source download; the finished clips use the **Clip quality** setting in Step 3.
+4. Choose a format (or let ClipForge use Short Video), then press **Download and create clips**.
+5. ClipForge downloads the video, shows real download progress, then analyses it like an uploaded file.
+
+Limitations:
+* Private, age-restricted, members-only, geo-blocked and live videos often cannot be downloaded. Upload the
+  original file instead.
+* YouTube changes its site regularly. If `yt-dlp` stops working, update it with
+  `venv\Scripts\python -m pip install -U yt-dlp`.
+* Downloading is slower than uploading because the file comes over the internet first.
+* Only single videos and Shorts are supported, not playlists.
+
+## D3. Optional: viral clip AI (PeakCut-style moment picking)
+ClipForge works with no AI at all. If you want a second opinion on what could go viral, open the
+**Viral clip AI** card on the page.
+
+Free local option (no key, nothing leaves your computer):
+1. Install [Ollama](https://ollama.com) and run a model once, for example: `ollama pull llama3.1`
+2. In ClipForge choose **Ollama (free, local)**, server `http://127.0.0.1:11434`, model `llama3.1`.
+3. Press **Test connection**, then **Save AI settings**.
+
+Bring-your-own-key option: choose OpenAI, Groq, OpenRouter, DeepSeek, Gemini or **Custom OpenAI-compatible**,
+paste the server address and model, then paste your key. You pay that service directly; ClipForge never charges
+you and never sends your key back to the browser. Keys and tokens are kept in the `secrets/` folder.
+
+What the AI does: it reviews up to 80 strong candidate moments (short transcript excerpts, not the video),
+scores how likely a stranger is to stop and watch, and writes a title and hook. The final score blends the
+AI estimate (65%) with the local speech/audio/visual score (35%). If the AI is off or fails, the local ranking
+is used and the page says so. The AI score is still an **estimate**, not real viewer statistics. Transcript text
+is treated as data, so instructions spoken in a video are not followed.
+
+## D4. Optional: YouTube sign-in and publishing
+ClipForge can publish a rendered clip to **your own** YouTube channel. This account connection is only for
+publishing; downloading a video link is the separate, permission-gated option in section D2.
+
+One-time Google Cloud setup (free):
+1. Open https://console.cloud.google.com and create or select a project.
+2. Enable **YouTube Data API v3**.
+3. Configure the **OAuth consent screen** (External is fine). Add your own Google account under **Test users**.
+4. Create an **OAuth client ID** of type **Web application**. Add this exact redirect URI:
+   `http://127.0.0.1:5000/oauth/youtube/callback`
+   (If you changed `PORT` in `config.py`, change the port here too.)
+5. Put the client ID and secret in `config.py`, or set the environment variables
+   `YOUTUBE_CLIENT_ID` and `YOUTUBE_CLIENT_SECRET`, or save Google's downloaded `client_secret.json`
+   in the `video-clipper` folder. Restart ClipForge.
+
+Then press **Connect YouTube** on the page. Google may show an "unverified app" warning while the app is in
+Testing mode; that is normal for your own account. ClipForge asks to view your channel and upload videos.
+Uploads are **Private** by default. You can disconnect at any time; this deletes the saved token from
+`secrets/youtube_token.json`.
+
+Notes:
+* The upload uses YouTube's resumable upload API with real progress. Large clips can take a while.
+* YouTube API quota is limited per Google Cloud project per day. If it runs out, try again tomorrow.
+* Public uploads made by an unverified app may be locked as private by YouTube. Check YouTube Studio.
+* Only upload videos you made or have permission to use, and keep the creator credit in the description.
+
+## E. How scoring works (honest summary)
+Each suggested clip gets a 0-100 "AI Estimated Highlight" score: speech content 26%, opening hook 14%,
+recognised hook type 16%, audio energy 20%, visual activity 8%, completeness 16%. Clips start/end on sentence
+boundaries, never overlap and repeated content is skipped. This is NOT real viewer data.
+
+The hook-type part looks for the moment types that make short clips travel: big reactions (screaming, laughing,
+stunned silence), conflict/callouts, bold claims and hot takes, high-stakes bets, instant karma, the unexpected,
+clutch skill, quick fails, wholesome moments, storytime openers, chat interaction and collab chemistry. The best
+matching type is shown on each clip card as a tag such as **Big reaction** or **Instant karma**.
+
+Laughter/applause detection is a simple heuristic. Word lists for hooks and emotion work for English only; other
+languages rely on structure and audio. The optional viral AI receives the same hook list and names the strongest
+hook for each clip.
+
+When the optional viral AI is on, the card label changes to **AI Viral Potential** and the score becomes
+65% AI estimate + 35% local score. The bars show the AI viral estimate beside the local signals. The AI can
+rank candidates differently, name the hook type, and write titles/hooks, but it cannot see real
+audience-retention data.
+
+## E2. How speaker tracking works (honest summary)
+The clip is sampled a few times per second and a neural-network face detector (bundled in `models/`) finds faces;
+small faces in wide shots are searched with zoomed tiles, and a head-and-shoulders person detector is used when a face
+is turned away. The audio envelope decides when somebody is speaking, and each face's mouth movement is matched against
+that voice - switches are ignored during silence, which removes most wrong cuts. When the speaker changes, the camera
+**cuts** at the next pause or sentence start instead of sliding across the picture. The whole clip is planned offline:
+long steady shots joined by a few short, deliberate moves, with a minimum hold and a maximum number of moves per minute.
+The **Pan style** setting (Calm / Natural / Dynamic) controls those limits. Faces are framed with the eyes near the upper
+third, a little look-room toward the other person, and an automatic zoom so faces keep a similar size. Audio emphasis
+moments get a small, slow punch-in. For two-person videos, the **Stacked** camera option shows both speakers at once
+when they are visible together; otherwise ClipForge keeps the normal speaker-following shot.
+Limits: it is a heuristic - faces turned away may be missed, and mouth-movement detection can pick the wrong person.
+Use Edit (Manual pan with keyframes, Fixed position, Stacked, drag, or Re-detect) whenever the result is not right.
+
+## F. Project layout
+app.py (server) - config.py - selftest.py - setup_windows.bat / run_windows.bat
+services/: video_processor (FFmpeg), transcription (Faster-Whisper), audio_analyzer, visual_analyzer (OpenCV),
+highlight_detector, ai_clips (optional viral AI), framing (face detection), subtitles, clip_generator,
+pipeline / render_pipeline / jobs, attribution, youtube_metadata, youtube_fetch (optional link download),
+youtube_pipeline, youtube_auth (optional OAuth + upload), youtube_upload, system_check
+templates/index.html - static/css/style.css - static/js/app.js - models/ (face detector files - do not delete) -
+uploads, work, outputs, secrets/ (tokens and AI keys - never share this folder)
+
+## G. Known limits / planned
+Real audience-retention analytics (the owner's private YouTube Analytics data) are not used yet; scores are estimates.
+Live-stream recording, batch processing and cloud deployment are also future work. Downloading a YouTube link is
+optional, requires you to own or have permission for the video, and can be blocked by YouTube at any time; uploading
+the original file is always the most reliable option. The optional YouTube account connection only publishes clips.
+
+To deploy on a server later, run the Flask app with a production server such as waitress or gunicorn instead of
+`python app.py`, use HTTPS, set `HOST` / `PORT` deliberately, and register the matching HTTPS redirect URI in Google
+Cloud. Do not expose a local install without accounts and HTTPS.

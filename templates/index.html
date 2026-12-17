@@ -1,0 +1,608 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%237357FF'/%3E%3Cpath d='M12 9l11 7-11 7z' fill='white'/%3E%3C/svg%3E">
+  <title>ClipForge – Find the moments worth sharing</title>
+  <meta name="description" content="ClipForge finds the strongest moments in your videos, then cuts, reframes and captions them for Shorts, Reels, TikTok or YouTube. Runs locally on your own computer with no paid API.">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body data-max-mb="{{ max_upload_mb }}" data-exts="{{ ext_list }}">
+  <a class="skip-link" href="#start">Skip to main content</a>
+  <header class="nav">
+    <a class="brand" href="#top"><span class="logo">▶</span> ClipForge</a>
+    <nav aria-label="Main">
+      <a href="#start">Start</a>
+      <a href="#how">How it works</a>
+      <a href="#features">Features</a>
+      <a href="#help">Help</a>
+      <button id="settings-open" class="nav-settings" type="button" aria-haspopup="dialog" aria-controls="settings-drawer"><span aria-hidden="true">⚙</span> Settings</button>
+    </nav>
+  </header>
+
+  <div id="sys-banner" class="banner" role="alert" hidden></div>
+
+  <div id="active-job" class="job-toast" role="status" aria-live="polite" hidden>
+    <span class="job-toast-dot" aria-hidden="true"></span>
+    <div class="job-toast-text">
+      <strong id="active-job-title">A job is running</strong>
+      <span id="active-job-msg" class="muted small"></span>
+    </div>
+    <span id="active-job-pct" class="job-toast-pct" aria-hidden="true"></span>
+    <button id="active-job-cancel" class="btn small" type="button">Cancel</button>
+  </div>
+
+  <div id="action-bar" class="action-bar" role="region" aria-label="Clip summary and actions">
+    <div class="action-summary">
+      <strong id="action-source">No video yet</strong>
+      <span id="action-meta" class="muted small">Add a video, pick a format, then find clips.</span>
+    </div>
+    <button id="action-find-btn" class="btn primary" type="button">Find Best Clips</button>
+  </div>
+
+  <main id="top">
+    <!-- HERO -->
+    <section class="hero">
+      <h1>Find the moments <span class="grad">worth sharing</span></h1>
+      <p class="sub">ClipForge scans your video for the strongest moments, then cuts, reframes and captions them for Shorts, Reels, TikTok or YouTube. Everything runs on your own computer.</p>
+
+      <ol class="rail" aria-label="Progress">
+        <li id="rail-1" class="active"><a href="#start"><span>1</span> Video</a></li>
+        <li id="rail-2"><a href="#format"><span>2</span> Format</a></li>
+        <li id="rail-3"><a href="#settings"><span>3</span> Configure</a></li>
+        <li id="rail-4"><a href="#analyze"><span>4</span> Clips</a></li>
+      </ol>
+
+      <div class="card input-card" id="start" tabindex="-1">
+        <label for="yt-url" class="step-label">Step 1 · Add your video</label>
+        <div class="row">
+          <input id="yt-url" type="text" placeholder="Paste a YouTube video or Shorts link here..." autocomplete="off">
+          <button id="paste-btn" class="btn primary">Paste Link</button>
+        </div>
+        <p id="yt-error" class="msg error" hidden></p>
+
+        <div class="or"><span>or</span></div>
+
+        <div id="dropzone" class="dropzone" tabindex="0" role="button">
+          <input id="file-input" type="file" accept=".mp4,.mov,.mkv,.webm,.avi,.m4v" aria-label="Choose a video file" hidden>
+          <strong>Upload Video</strong>
+          <span>Click to choose a file, or drag &amp; drop it here</span>
+          <small>Supported: {{ extensions|join(', ') }} · up to {{ max_upload_mb }} MB</small>
+        </div>
+        <div id="upload-progress" class="progress" hidden><div id="upload-bar" role="progressbar" aria-label="Video upload progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"></div></div>
+        <p id="upload-msg" class="msg" role="status" hidden></p>
+
+        <div id="recent-videos" class="recent" hidden>
+          <div class="recent-head">
+            <strong>Recent videos on this computer</strong>
+            <span class="muted small">Still on disk — select one to clip it again without uploading.</span>
+          </div>
+          <ul id="recent-list" class="recent-list"></ul>
+        </div>
+
+        <div id="yt-preview" class="preview" hidden>
+          <img id="yt-thumb" alt="Video thumbnail">
+          <div class="preview-info">
+            <h2 id="yt-title"></h2>
+            <p id="yt-channel" class="muted"></p>
+            <iframe id="yt-embed" title="YouTube preview" allowfullscreen loading="lazy"></iframe>
+          </div>
+        </div>
+        <div id="yt-note" class="note" hidden>
+          <strong>Create clips from this link:</strong> ClipForge can download the video and run the full analysis for you.
+          Use this only for a video you own or have permission to clip — YouTube's terms may otherwise restrict downloads.
+          Private, age-restricted, members-only and live videos usually need the original file uploaded instead.
+          <div class="field">
+            <label for="download-quality">Analysis download quality</label>
+            <select id="download-quality">
+              <option value="1080">Best available (up to 1080p, slower)</option>
+              <option value="720">720p</option>
+              <option value="480" selected>480p (recommended: fastest, clips re-download in high quality)</option>
+            </select>
+            <p class="muted small">This copy is used for speech and audio analysis. With the 480p or 720p option, the selected time ranges are downloaded again at high quality when you render, so the clips are not limited by this analysis copy.</p>
+          </div>
+          <div class="row-actions">
+            <button id="yt-fetch-btn" class="btn primary" type="button">Download and create clips</button>
+            <span id="yt-fetch-hint" class="muted small"></span>
+          </div>
+          <p id="yt-fetch-msg" class="msg" role="status" hidden></p>
+        </div>
+
+        <div id="file-preview" class="preview" hidden>
+          <video id="file-video" controls preload="metadata"></video>
+          <div class="preview-info">
+            <h2 id="file-name"></h2>
+            <p id="file-size" class="muted"></p>
+            <p id="file-meta" class="muted"></p>
+            <p class="ok">✔ Saved on this computer and verified as a real video</p>
+          </div>
+        </div>
+
+        <div id="saved-analysis" class="note saved-note" hidden>
+          <strong>Saved analysis found.</strong>
+          This video was already analysed, so you can create clips right away — nothing is downloaded or transcribed again.
+          <div class="row-actions saved-actions">
+            <button id="saved-clips-btn" class="btn small primary" type="button">Create clips from saved analysis</button>
+            <span id="saved-clips-hint" class="muted small"></span>
+          </div>
+          <p id="saved-clips-msg" class="msg" role="status" hidden></p>
+        </div>
+      </div>
+
+      <!-- CREDIT / PERMISSION -->
+      <div class="card input-card credit-card" id="credit">
+        <span class="step-label">Step 1b · Credit the original creator</span>
+        <div class="credit-grid">
+          <div class="field"><label for="attr-creator">Original creator / channel *</label><input id="attr-creator" type="text" maxlength="100" placeholder="e.g. Channel name"></div>
+          <div class="field"><label for="attr-title">Original video title</label><input id="attr-title" type="text" maxlength="150" placeholder="optional"></div>
+          <div class="field"><label for="attr-url">Link to the original video</label><input id="attr-url" type="text" maxlength="300" placeholder="https://www.youtube.com/watch?v=..."></div>
+        </div>
+        <label class="toggle perm"><input type="checkbox" id="attr-permission"> I own this video, or I have permission from the owner to make clips from it.</label>
+        <p class="muted small credit-hint">Every clip description credits the original owner and includes the disclaimer. The preview appears once a creator name is entered.</p>
+        <div id="desc-preview-wrap" hidden>
+          <div class="desc-head"><label for="attr-preview">Clip description preview</label><button type="button" id="copy-desc" class="btn small" disabled>Copy</button></div>
+          <textarea id="attr-preview" readonly rows="5" placeholder="Enter the creator name to see the description..."></textarea>
+          <p class="muted small">This text is a helpful template, not legal advice. Crediting someone does not by itself give you the right to reuse their video – always get permission when you are unsure.</p>
+        </div>
+      </div>
+
+    </section>
+
+    <!-- STEP 2 -->
+    <section class="section" id="format">
+      <h2>Step 2 · Choose your format</h2>
+      <div class="grid2">
+        <button class="card format" data-format="vertical" type="button">
+          <div class="shape v"></div>
+          <h3>Short Video</h3>
+          <p>Create vertical clips for Shorts, Reels and TikTok.</p>
+          <span class="chip">9:16 · never upscaled past the source</span>
+        </button>
+        <button class="card format" data-format="landscape" type="button">
+          <div class="shape h"></div>
+          <h3>Landscape Video</h3>
+          <p>Create professional horizontal clips for YouTube.</p>
+          <span class="chip">16:9 · never upscaled past the source</span>
+        </button>
+      </div>
+    </section>
+
+    <!-- STEP 3 -->
+    <section class="section" id="settings">
+      <h2>Step 3 · Configure clips</h2>
+      <div class="card settings">
+        <div class="field">
+          <label id="count-label">Number of clips</label>
+          <div class="seg" id="count-seg" role="group" aria-labelledby="count-label">
+            <button type="button" data-count="3">3</button>
+            <button type="button" data-count="5" class="active">5</button>
+            <button type="button" data-count="10">10</button>
+            <button type="button" data-count="custom">Custom</button>
+          </div>
+          <label for="count-custom" class="sr-only">Custom number of clips</label>
+          <input id="count-custom" type="number" min="1" max="30" value="7" hidden>
+        </div>
+        <div class="field">
+          <label id="dur-label">Clip duration</label>
+          <div class="seg" id="dur-seg" role="group" aria-labelledby="dur-label">
+            <button type="button" data-dur="short">Short</button>
+            <button type="button" data-dur="medium" class="active">Medium</button>
+            <button type="button" data-dur="long">Long</button>
+          </div>
+        </div>
+        <div class="field">
+          <label for="quality">Clip quality</label>
+          <select id="quality"><option value="1080">1080p</option><option value="720">720p</option><option value="480">480p</option></select>
+        </div>
+        <div class="field">
+          <label for="sub-style">Subtitle style</label>
+          <select id="sub-style">
+            <option value="clean">Clean white</option>
+            <option value="bold" selected>Bold highlighted (default)</option>
+            <option value="minimal">Minimal</option>
+          </select>
+        </div>
+        <div class="field" id="layout-field" hidden>
+          <label for="short-layout">Short-video background</label>
+          <select id="short-layout">
+            <option value="fill">Crop to fill the frame (follows the speaker)</option>
+            <option value="blur">Whole video on a blurred background</option>
+            <option value="black">Whole video on a black background</option>
+          </select>
+          <p class="muted small">“Whole video” keeps the original wide shot on a 9:16 canvas, like TV clips in Shorts. Nothing is cropped out.</p>
+        </div>
+        <label class="toggle wide"><input type="checkbox" id="opt-subs" checked> Automatic subtitles</label>
+
+        <details class="advanced">
+          <summary>More options <span class="muted small">Duration limits, speech accuracy, language, camera</span></summary>
+          <div class="advanced-grid">
+            <div class="field two">
+              <div><label for="min-dur">Minimum (seconds)</label><input id="min-dur" type="number" min="5" max="600"></div>
+              <div><label for="max-dur">Maximum (seconds)</label><input id="max-dur" type="number" min="5" max="600"></div>
+            </div>
+            <div class="field">
+              <label for="whisper-model">Speech accuracy (processing)</label>
+              <select id="whisper-model">
+                <option value="tiny">Fast – tiny (75 MB download, least accurate)</option>
+                <option value="base">Balanced – base (145 MB download)</option>
+                <option value="small">Accurate – small (480 MB download, slowest)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="camera-mode">Camera when cropping</label>
+              <select id="camera-mode">
+                <option value="track">Follow the speaker (cut at pauses)</option>
+                <option value="fixed">Fixed position (steady crop)</option>
+                <option value="stack">Stacked – one speaker above the other</option>
+              </select>
+              <p class="muted small">Used when the short-video background is “Crop to fill”. The whole-video options keep the full wide shot instead.</p>
+            </div>
+            <div class="field">
+              <label for="pan-style">Pan style</label>
+              <select id="pan-style">
+                <option value="calm">Calm – rarely moves (long holds)</option>
+                <option value="natural">Natural – balanced holds and moves</option>
+                <option value="dynamic">Dynamic – follows quicker exchanges</option>
+              </select>
+              <p class="muted small">Holds a steady shot, then makes one deliberate move. Speaker changes are cuts at the next pause, not slides.</p>
+            </div>
+            <div class="field">
+              <label for="language">Spoken language</label>
+              <select id="language">
+                <option value="">Auto-detect (recommended)</option>
+                <option value="en">English</option>
+                <option value="ur">Urdu</option>
+                <option value="hi">Hindi</option>
+                <option value="bn">Bengali</option>
+                <option value="es">Spanish</option>
+                <option value="fr">French</option>
+                <option value="de">German</option>
+                <option value="pt">Portuguese</option>
+                <option value="it">Italian</option>
+                <option value="nl">Dutch</option>
+                <option value="ar">Arabic</option>
+                <option value="fa">Persian (Farsi)</option>
+                <option value="tr">Turkish</option>
+                <option value="ru">Russian</option>
+                <option value="uk">Ukrainian</option>
+                <option value="pl">Polish</option>
+                <option value="id">Indonesian</option>
+                <option value="vi">Vietnamese</option>
+                <option value="th">Thai</option>
+                <option value="ja">Japanese</option>
+                <option value="ko">Korean</option>
+                <option value="zh">Chinese</option>
+              </select>
+              <p class="muted small">Subtitles in the wrong language? Pick the language the people actually speak, then analyse again.</p>
+            </div>
+            <label class="toggle"><input type="checkbox" id="opt-audio" checked> Audio enhancement</label>
+            <label class="toggle"><input type="checkbox" id="opt-ai" checked> Let AI pick the most viral moments <small>(when configured)</small></label>
+          </div>
+        </details>
+
+        <p class="muted small settings-note">Clip settings are saved in your browser automatically. YouTube, viral AI and storage live in <button type="button" class="link-btn" data-settings-open>Settings</button>.</p>
+      </div>
+    </section>
+
+    <!-- STEP 4 -->
+    <section class="section" id="analyze">
+      <h2>Step 4 · Find the best clips</h2>
+      <div class="card summary">
+        <ul id="summary-list">
+          <li data-k="source">Video: <b>not added yet</b></li>
+          <li data-k="format">Format: <b>not selected yet</b></li>
+          <li data-k="config">Clips: <b>—</b></li>
+          <li data-k="credit">Credit: <b>—</b></li>
+        </ul>
+        <button id="find-btn" class="btn primary big" disabled>Find Best Clips</button>
+        <p id="find-hint" class="muted small"></p>
+        <p class="note">💡 <strong>Timing:</strong> speech recognition and rendering run on your own computer, so longer videos take longer. The progress bar shows real progress and estimates the time left from each clip’s length. YouTube videos use their captions when available, which skips transcription entirely.</p>
+      </div>
+    </section>
+
+    <!-- PROCESSING DASHBOARD -->
+    <section class="section" id="progress-section" hidden>
+      <div class="h2-row"><h2>Processing</h2><button id="cancel-job-btn" class="btn small" hidden>Cancel</button></div>
+      <div class="card">
+        <p id="job-message" class="job-message" role="status" aria-live="polite"></p>
+        <div class="progress big-bar"><div id="overall-bar" role="progressbar" aria-label="Analysis progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"></div></div>
+        <p class="muted small" id="overall-label"></p>
+        <ul id="stage-list" class="stages"></ul>
+        <p id="job-error" class="msg error" hidden></p>
+      </div>
+    </section>
+
+    <!-- RESULTS -->
+    <section class="section" id="results-section" hidden>
+      <h2>Suggested clips</h2>
+      <div class="card results-head">
+        <div class="result-switch">
+          <span class="muted small">Clip type</span>
+          <div class="seg" id="result-format-seg">
+            <button type="button" data-result-format="vertical">Short clips · 9:16</button>
+            <button type="button" data-result-format="landscape">Long clips · 16:9</button>
+          </div>
+        </div>
+        <p id="result-format-hint" class="muted small">Both types use the same downloaded video. Switching to the other type creates it from the saved analysis — no re-download or re-transcription.</p>
+        <p id="analysis-summary" class="muted small"></p>
+        <p class="note small"><span id="score-chip" class="chip">AI Estimated Highlight</span> <span id="score-note-text">These scores come from speech and audio analysis of this video. They are not real viewer statistics, and they only compare moments within this video.</span></p>
+        <details class="how-scores"><summary>How is the score calculated?</summary><p id="weights-text" class="small muted"></p></details>
+        <video id="result-video" controls preload="metadata"></video>
+        <div class="bulk">
+          <label class="toggle"><input type="checkbox" id="select-all"> Select all</label>
+          <span id="selected-count" class="muted small">0 selected</span>
+          <button id="more-btn" class="btn small" title="Add more suggestions from the same video without removing the ones shown">Get more clips</button>
+          <button id="regen-btn" class="btn small" title="Replace these suggestions with a different set from the same video">Regenerate suggestions</button>
+          <button id="render-selected-btn" class="btn small primary" disabled>Render selected</button>
+          <button id="render-all-btn" class="btn small" disabled title="Render every suggested clip in this set">Render all</button>
+          <button id="zip-btn" class="btn small" disabled title="Render the selected clips first">Download selected (ZIP)</button>
+        </div>
+        <div id="render-status" class="render-status" hidden>
+          <div class="h2-row"><p id="render-message" class="job-message" role="status" aria-live="polite"></p><button id="cancel-render-btn" class="btn small" hidden>Cancel</button></div>
+          <div class="progress big-bar"><div id="render-bar" role="progressbar" aria-label="Clip rendering progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"></div></div>
+          <p class="muted small" id="render-label"></p>
+          <ul id="render-stages" class="stages"></ul>
+          <p id="render-error" class="msg error" hidden></p>
+        </div>
+        <p id="results-msg" class="msg" role="status" hidden></p>
+      </div>
+      <div id="clip-list" class="clip-list"></div>
+    </section>
+
+    <section class="section" id="how">
+      <h2>How it works</h2>
+      <div class="grid3">
+        <div class="card"><div class="num">1</div><h3>Add a video</h3><p>Upload your file. Paste a YouTube link to keep the preview and credit with it.</p></div>
+        <div class="card"><div class="num">2</div><h3>Pick a format</h3><p>Vertical 9:16 for Shorts, or landscape 16:9 for YouTube.</p></div>
+        <div class="card"><div class="num">3</div><h3>Get your clips</h3><p>Local AI analysis ranks the best moments. Preview and download.</p></div>
+      </div>
+    </section>
+
+    <section class="section" id="features">
+      <h2>Features</h2>
+      <div class="grid3">
+        <div class="card"><h3>Local by default</h3><p>No paid API is required. Analysis runs on your own computer; the viral AI and YouTube connection are optional.</p></div>
+        <div class="card"><h3>AI-assisted virality</h3><p>Optionally let a local Ollama model, or your own key, pick moments and write titles. Scores stay labelled as estimates.</p></div>
+        <div class="card"><h3>Credit built in</h3><p>Every clip description credits the original creator and links back. Publish to your own YouTube channel when you choose.</p></div>
+      </div>
+      <p class="muted small center">Analysis, ranked suggestions, rendering, subtitles, speaker framing, editing, MP4/ZIP downloads, optional YouTube link import, optional viral AI and optional YouTube publishing are available. Planned next: real audience-retention analytics, batch processing and cloud deployment.</p>
+    </section>
+    <section class="section" id="help">
+      <h2>Help &amp; questions</h2>
+      <div class="card faq">
+        <details><summary>Can I just paste a YouTube link and get clips?</summary>
+          <p>Yes, for a video you own or have permission to clip. Paste the link, check the permission box, and press <strong>Download and create clips</strong>. ClipForge downloads the video, shows real progress, then analyses it like an uploaded file. Uploading the original file is still the most reliable option, and it is the only way to work with private, age-restricted, members-only, geo-blocked or live videos.</p></details>
+        <details><summary>How long does it take?</summary>
+          <p>Speech recognition runs on your own computer. As a rough guide the “Balanced” model needs about the length of the video or less on a modern laptop. Try a 3–5 minute video first. You can press Cancel at any time.</p></details>
+        <details><summary>Are the scores real viewer data?</summary>
+          <p>No. Scores are “AI Estimated Highlight” values based on speech and audio inside your video. Real audience-retention data exists only for channel owners through YouTube Analytics and is a planned future feature.</p></details>
+        <details><summary>Is my video uploaded to the internet?</summary>
+          <p>Not unless you choose it. Everything runs on your computer. The optional viral AI sends only short candidate excerpts (not the video) to the AI service you configure; local Ollama keeps them on your machine. The optional YouTube connection uploads only the rendered clip you press “Upload” on. Files older than 24 hours are deleted automatically, and the “Delete my uploaded videos” button in Settings removes them immediately.</p></details>
+        <details><summary>Does the viral AI cost money?</summary>
+          <p>No by default. ClipForge works with no AI at all. If you want AI picking, you can run a free model locally with Ollama, or use your own key with an OpenAI-compatible service and pay that service directly. Nothing is charged by ClipForge, and no key is required.</p></details>
+        <details><summary>What does YouTube sign-in do?</summary>
+          <p>It connects your own channel so you can publish rendered clips. ClipForge asks Google for permission to view your channel and upload videos. Uploads are Private by default. You can disconnect at any time, which removes the saved token from this computer.</p></details>
+        <details><summary>Can ClipForge download a video from a YouTube link?</summary>
+          <p>Yes, optionally, and only when you confirm that you own the video or have permission to clip it. ClipForge uses yt-dlp to download the video, then analyses it like an uploaded file. Use the original file whenever possible. Private, age-restricted, members-only, geo-blocked and live videos often cannot be downloaded, and YouTube may change or block this at any time.</p></details>
+        <details><summary>Something went wrong. What should I do?</summary>
+          <p>Close the app and run <code>python selftest.py</code> to check your installation, then read the Troubleshooting part of the README. The red message on the page and the text in the command window tell you what failed.</p></details>
+      </div>
+    </section>
+  </main>
+
+  <!-- SETTINGS DRAWER -->
+  <div id="settings-drawer" class="drawer" hidden>
+    <div class="drawer-backdrop" data-settings-close></div>
+    <aside class="drawer-panel" role="dialog" aria-modal="true" aria-labelledby="settings-title" tabindex="-1">
+      <div class="drawer-head">
+        <div><span class="step-label">Optional setup</span><h2 id="settings-title">Settings</h2></div>
+        <button id="settings-close" class="btn small" type="button">Close</button>
+      </div>
+      <p class="muted small drawer-intro">Everything here is optional. You can choose 9:16 or 16:9 and make clips without changing any of it.</p>
+      <div class="drawer-body">
+        <!-- YOUTUBE ACCOUNT -->
+        <div class="card service-card" id="youtube">
+          <span class="step-label">Optional · YouTube account</span>
+          <p class="muted small">Connect your own channel to publish finished clips without leaving ClipForge. Every upload uses the credit/disclaimer description. This account connection is only for publishing; downloading a video link is a separate option that requires your permission confirmation.</p>
+          <div id="yt-status-loading" class="muted small">Checking the YouTube connection…</div>
+          <div id="yt-disconnected" class="row-actions" hidden>
+            <a id="yt-connect" class="btn primary" href="/oauth/youtube/start">Connect YouTube</a>
+            <span id="yt-not-configured" class="muted small" hidden>Not set up yet — open “Set up YouTube” below.</span>
+          </div>
+          <div id="yt-connected" class="account" hidden>
+            <img id="yt-avatar" alt="" width="44" height="44">
+            <div class="account-info">
+              <strong id="yt-channel-name"></strong>
+              <span id="yt-channel-handle" class="muted small"></span>
+            </div>
+            <button id="yt-disconnect" class="btn small" type="button">Disconnect</button>
+          </div>
+          <p id="yt-account-msg" class="msg" role="status" hidden></p>
+          <details class="setup" id="yt-setup">
+            <summary>Set up YouTube (one time, free)</summary>
+            <ol class="small muted">
+              <li>Open Google Cloud Console and create (or select) a project.</li>
+              <li>Enable <strong>YouTube Data API v3</strong>.</li>
+              <li>Configure the OAuth consent screen. Add your own Google account as a <strong>test user</strong>.</li>
+              <li>Create an OAuth client ID of type <strong>Web application</strong> and add this exact redirect URI:<br><code id="yt-redirect">http://127.0.0.1:5000/oauth/youtube/callback</code></li>
+              <li>Put the client ID and secret in <code>config.py</code>, or set <code>YOUTUBE_CLIENT_ID</code> and <code>YOUTUBE_CLIENT_SECRET</code>, or save Google's <code>client_secret.json</code> in the project folder. Restart ClipForge.</li>
+            </ol>
+            <p class="small muted">Google may show an “unverified app” warning. In Testing mode this is normal for your own channel. Uploads default to <strong>Private</strong>, so nothing goes public unless you choose it.</p>
+          </details>
+        </div>
+
+        <!-- VIRAL AI -->
+        <div class="card service-card" id="ai">
+          <span class="step-label">Optional · Viral clip AI</span>
+          <p class="muted small">Local scoring always works. Add a free local <strong>Ollama</strong> model, or your own OpenAI-compatible key, and the AI will review the strongest moments for moment type, emotion and payoff — and write a title and opening line for each clip. No paid API is required.</p>
+          <p id="ai-off-note" class="muted small">Viral AI is not configured. You can leave it off — local scoring still ranks clips.</p>
+          <div class="field two">
+            <div><label for="ai-preset">Service preset</label>
+              <select id="ai-preset">
+                <option value="ollama">Ollama (free, local)</option>
+                <option value="openai">OpenAI</option>
+                <option value="groq">Groq</option>
+                <option value="openrouter">OpenRouter</option>
+                <option value="deepseek">DeepSeek</option>
+                <option value="gemini">Google Gemini</option>
+                <option value="custom">Custom OpenAI-compatible</option>
+              </select>
+            </div>
+            <div><label for="ai-provider">Connection type</label>
+              <select id="ai-provider">
+                <option value="off">Off</option>
+                <option value="ollama">Ollama (local, no key)</option>
+                <option value="openai">OpenAI-compatible</option>
+              </select>
+            </div>
+          </div>
+          <div class="field"><label for="ai-base">Server address</label><input id="ai-base" type="text" placeholder="http://127.0.0.1:11434" autocomplete="off"></div>
+          <div class="field two">
+            <div><label for="ai-model">Model</label><input id="ai-model" type="text" placeholder="llama3.1" autocomplete="off"></div>
+            <div><label for="ai-key">API key <span class="muted">(not needed for Ollama)</span></label><input id="ai-key" type="password" placeholder="Leave blank to keep the saved key" autocomplete="off"></div>
+          </div>
+          <div class="row-actions">
+            <button id="ai-save" class="btn small primary" type="button">Save AI settings</button>
+            <button id="ai-test" class="btn small" type="button">Test connection</button>
+            <button id="ai-clear-key" class="btn small" type="button">Remove saved key</button>
+            <span id="ai-state" class="muted small"></span>
+          </div>
+          <p id="ai-msg" class="msg" role="status" hidden></p>
+        </div>
+
+        <!-- STORAGE -->
+        <div class="card service-card" id="storage">
+          <span class="step-label">Storage on this computer</span>
+          <p class="muted small">Uploaded videos, working files and rendered clips are saved locally and removed automatically after 24 hours.</p>
+          <div class="storage danger-zone">
+            <div class="danger-text"><strong>Danger zone</strong><span class="muted small">Deletes every uploaded video, working file and rendered clip from this computer.</span></div>
+            <button type="button" id="cleanup-btn" class="btn small danger">Delete my uploaded videos and clips now</button>
+            <span id="cleanup-msg" class="muted small" role="status"></span>
+          </div>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- EDIT CLIP WINDOW -->
+  <div id="edit-modal" class="modal" hidden>
+    <div class="modal-card card" role="dialog" aria-modal="true" aria-labelledby="edit-title">
+      <h3 id="edit-title">Edit clip</h3>
+
+      <div class="field cut-field">
+        <label id="edit-cut-label">Cut this clip</label>
+        <div id="edit-cut-track" class="cut-track">
+          <div id="edit-cut-range" class="cut-range"></div>
+          <div id="edit-cut-keys" class="cut-keys" aria-hidden="true"></div>
+          <div id="edit-cut-start" class="cut-handle" role="slider" tabindex="0" aria-label="Clip start time" aria-valuemin="0" aria-valuemax="600" aria-valuenow="0" aria-valuetext="0 seconds"><span>◀</span></div>
+          <div id="edit-cut-end" class="cut-handle" role="slider" tabindex="0" aria-label="Clip end time" aria-valuemin="3" aria-valuemax="600" aria-valuenow="0" aria-valuetext="0 seconds"><span>▶</span></div>
+          <div id="edit-cut-playhead" class="cut-playhead" role="slider" tabindex="0" aria-label="Playhead position" aria-valuemin="0" aria-valuemax="600" aria-valuenow="0" aria-valuetext="0 seconds"><span id="edit-cut-playhead-label" class="cut-playhead-label"></span></div>
+        </div>
+        <div class="cut-labels"><span id="edit-cut-window-label" class="muted small"></span><span id="edit-cut-duration" class="muted small"></span></div>
+        <div class="field two">
+          <div><label for="edit-start">Start (seconds)</label><input id="edit-start" type="number" min="0" step="0.5"></div>
+          <div><label for="edit-end">End (seconds)</label><input id="edit-end" type="number" min="0" step="0.5"></div>
+        </div>
+        <div class="row-actions">
+          <button type="button" id="edit-set-start" class="btn small">Start at playhead</button>
+          <button type="button" id="edit-set-end" class="btn small">End at playhead</button>
+          <button type="button" id="edit-split" class="btn small">Split in two here</button>
+        </div>
+        <p class="muted small" id="edit-times-hint"></p>
+      </div>
+      <div class="field"><label for="edit-style">Subtitle style for this clip</label>
+        <select id="edit-style">
+          <option value="">Use my default</option>
+          <option value="clean">Clean white</option>
+          <option value="bold">Bold highlighted</option>
+          <option value="minimal">Minimal</option>
+        </select>
+      </div>
+      <div id="edit-crop-group" class="field">
+        <label>Crop &amp; framing</label>
+        <p class="muted small" id="edit-crop-help">Drag the box to choose what is kept. Zoom in to cut off captions or text that are already burned into your video.</p>
+        <div id="edit-camera-row" class="row-actions">
+          <label for="edit-camera" class="muted small">Camera</label>
+          <select id="edit-camera"><option value="track">Follow the speaker (cut at pauses)</option><option value="manual">Manual pan (keyframes)</option><option value="fixed">Fixed position</option><option value="stack">Stacked – two speakers</option></select>
+        </div>
+        <div id="edit-stage" class="crop-stage"><img id="edit-frame" alt="Video frame"><video id="edit-video" class="edit-video" playsinline preload="metadata" hidden></video><div id="edit-crop-box" class="crop-box"><i class="crop-corner tl"></i><i class="crop-corner tr"></i><i class="crop-corner bl"></i><i class="crop-corner br"></i></div></div>
+        <p class="muted small edit-shortcuts">Shortcuts: <kbd>Space</kbd> play/pause the preview · <kbd>←</kbd>/<kbd>→</kbd> step 0.5s (<kbd>Shift</kbd> 5s) · <kbd>K</kbd> add a keyframe.</p>
+        <div class="zoomrow"><label for="edit-zoom" class="muted small">Crop size (zoom)</label><input id="edit-zoom" type="range" min="100" max="300" step="5" value="100"><span id="edit-zoom-val">1×</span></div>
+        <p class="muted small" id="edit-crop-size"></p>
+        <div class="field" id="edit-pad-row" hidden>
+          <label for="edit-pad-style">Background behind the whole video</label>
+          <select id="edit-pad-style">
+            <option value="">Use my default</option>
+            <option value="blur">Blurred fill</option>
+            <option value="black">Solid black</option>
+          </select>
+          <p class="muted small">Used only when this clip keeps the whole wide picture instead of being cropped.</p>
+        </div>
+        <div id="edit-manual" hidden>
+          <div class="zoomrow">
+            <label for="edit-key-time" class="muted small">Playhead</label>
+            <input id="edit-key-time" type="range" min="0" max="1" step="0.1" value="0">
+            <span id="edit-key-time-val">0.0s</span>
+          </div>
+          <div class="zoomrow">
+            <label for="edit-key-zoom" class="muted small">Keyframe zoom</label>
+            <input id="edit-key-zoom" type="range" min="100" max="400" step="5" value="100">
+            <span id="edit-key-zoom-val">1×</span>
+          </div>
+          <div class="row-actions">
+            <button type="button" id="edit-key-add" class="btn small">Add keyframe here</button>
+            <button type="button" id="edit-key-reset" class="btn small">Reset path</button>
+          </div>
+          <div id="edit-keys" class="key-list" role="list" aria-label="Camera keyframes"></div>
+          <p class="muted small">Move the playhead, then drag the box to place a camera keyframe at that moment. Each keyframe can keep its own zoom (the slider above), while the crop-size slider sets the default for new keyframes. Two or more keyframes make a smooth pan.</p>
+        </div>
+        <div class="row-actions">
+          <button type="button" id="edit-hide-bottom" class="btn small">Hide captions at the bottom</button>
+          <button type="button" id="edit-hide-top" class="btn small">Hide text at the top</button>
+          <button type="button" id="edit-reset-crop" class="btn small">Reset</button>
+          <button type="button" id="edit-detect" class="btn small">Re-detect speaker</button>
+        </div>
+        <div id="edit-path-wrap" hidden>
+          <span class="muted small">Camera path over time (left ↔ right):</span>
+          <svg id="edit-path" viewBox="0 0 200 36" preserveAspectRatio="none" role="img" aria-label="Camera path"></svg>
+        </div>
+        <span id="edit-note" class="muted small" role="status"></span>
+      </div>
+      <p id="edit-error" class="msg error" hidden></p>
+      <div class="modal-actions"><button type="button" id="edit-cancel" class="btn">Cancel</button><button type="button" id="edit-save" class="btn primary">Save changes</button></div>
+    </div>
+  </div>
+
+  <!-- PUBLISH TO YOUTUBE WINDOW -->
+  <div id="yt-publish-modal" class="modal" hidden>
+    <div class="modal-card card" role="dialog" aria-modal="true" aria-labelledby="yt-publish-title">
+      <h3 id="yt-publish-title">Publish to YouTube</h3>
+      <p id="yt-publish-clip" class="muted small"></p>
+      <div class="field"><label for="yt-publish-title-input">YouTube title</label><input id="yt-publish-title-input" type="text" maxlength="100"></div>
+      <div class="field"><label for="yt-publish-desc-input">Description (keep the creator credit)</label><textarea id="yt-publish-desc-input" rows="9"></textarea></div>
+      <div class="field two">
+        <div><label for="yt-publish-privacy">Privacy</label>
+          <select id="yt-publish-privacy">
+            <option value="private">Private – only you</option>
+            <option value="unlisted">Unlisted – link only</option>
+            <option value="public">Public</option>
+          </select>
+        </div>
+        <div><label class="toggle"><input type="checkbox" id="yt-publish-kids"> Made for kids</label></div>
+      </div>
+      <p class="muted small">The credit and disclaimer are already in the description. Add hashtags at the end if you like. The default is Private.</p>
+      <div id="yt-publish-progress" class="progress" hidden><div id="yt-publish-bar" role="progressbar" aria-label="YouTube upload progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"></div></div>
+      <p id="yt-publish-msg" class="msg" role="status" hidden></p>
+      <p id="yt-publish-result" class="msg ok" hidden><a id="yt-publish-link" href="#" target="_blank" rel="noopener"></a></p>
+      <div class="modal-actions">
+        <button type="button" id="yt-publish-cancel" class="btn">Close</button>
+        <button type="button" id="yt-publish-go" class="btn primary">Upload to YouTube</button>
+      </div>
+    </div>
+  </div>
+
+  <footer class="footer">ClipForge · Runs locally on your computer<br><span class="small">You are responsible for having the right to use any video you clip. Always credit the original creator.</span></footer>
+  <script src="{{ url_for('static', filename='js/app.js') }}"></script>
+</body>
+</html>

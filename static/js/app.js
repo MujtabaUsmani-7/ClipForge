@@ -1,0 +1,2210 @@
+/* ClipForge frontend */
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+
+  const DURATIONS = {
+    vertical:  { short: [15, 30],  medium: [30, 45],  long: [45, 60] },
+    landscape: { short: [30, 60],  medium: [60, 120], long: [120, 180] },
+  };
+  const FORMAT_LABEL = { vertical: "Short Video (9:16)", landscape: "Landscape Video (16:9)" };
+  const MORE_COUNT = 5;
+  const MAX_TOTAL_CLIPS = 50;
+
+  const state = {
+    source: null, youtubeLink: null, upload: null, format: null,
+    settings: { count: "5", customCount: 7, dur: "medium", min: null, max: null,
+                quality: "1080", downloadQuality: "480", subStyle: "bold", whisperModel: "base", language: "", cameraMode: "track", panStyle: "natural",
+                padStyle: "blur",
+                subs: true, reframe: true, audio: true, aiPick: true },
+    jobTimer: null, activeTimer: null, running: false, ffmpegOk: true, generating: false, gettingMore: false,
+    clips: [], shown: [], sets: { vertical: null, landscape: null }, selected: new Set(),
+    previewEnd: null, rendering: false, editing: null, edit: {},
+    edited: { creator: false, title: false, url: false },   // true once the user types in that box
+    ai: null, youtube: null, publishing: null,
+  };
+
+  /* ---------- helpers ---------- */
+  function showError(el, text) { el.textContent = text; el.hidden = !text; }
+  function setBar(bar, fraction) {
+    if (!bar) return;
+    const pct = Math.max(0, Math.min(100, Math.round((Number(fraction) || 0) * 100)));
+    bar.style.width = pct + "%";
+    bar.setAttribute("aria-valuenow", String(pct));
+  }
+  function humanSize(bytes) {
+    const u = ["B", "KB", "MB", "GB"]; let i = 0; let n = bytes;
+    while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+    return n.toFixed(i ? 1 : 0) + " " + u[i];
+  }
+  function fmtTime(sec) {
+    sec = Math.round(sec); const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), s = sec % 60;
+    const pad = (n) => String(n).padStart(2, "0");
+    return h ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
+  }
+
+  /* ---------- settings (saved in the browser) ---------- */
+  function loadSettings() {
+    try { Object.assign(state.settings, JSON.parse(localStorage.getItem("clipforge_settings") || "{}")); } catch (e) {}
+  }
+  function saveSettings() {
+    try { localStorage.setItem("clipforge_settings", JSON.stringify(state.settings)); } catch (e) {}
+  }
+
+  /* ---------- optional settings drawer ---------- */
+  let settingsReturnFocus = null;
+  function openSettings(sectionId) {
+    const drawer = $("settings-drawer");
+    if (!drawer) return;
+    if (drawer.hidden) {
+      settingsReturnFocus = document.activeElement;
+      drawer.hidden = false;
+      document.body.classList.add("drawer-open");
+      const close = $("settings-close");
+      if (close) close.focus({ preventScroll: true });
+    }
+    if (sectionId) {
+      const target = $(sectionId);
+      if (target) requestAnimationFrame(() => target.scrollIntoView({ block: "start" }));
+    }
+  }
+  function closeSettings() {
+    const drawer = $("settings-drawer");
+    if (!drawer || drawer.hidden) return;
+    drawer.hidden = true;
+    document.body.classList.remove("drawer-open");
+    if (settingsReturnFocus && typeof settingsReturnFocus.focus === "function") {
+      settingsReturnFocus.focus({ preventScroll: true });
+    }
+    settingsReturnFocus = null;
+  }
+  function applyPresetDurations() {
+    const [mn, mx] = DURATIONS[state.format || "vertical"][state.settings.dur];
+    state.settings.min = mn; state.settings.max = mx;
+    $("min-dur").value = mn; $("max-dur").value = mx;
+  }
+  function clipCount() {
+    return state.settings.count === "custom" ? Number(state.settings.customCount) || 1 : Number(state.settings.count);
+  }
+  function layoutValue(s) {                        // one control drives reframe + background style
+    if (!s.reframe) return s.padStyle === "black" ? "black" : "blur";
+    return "fill";
+  }
+  function renderSettings() {
+    const s = state.settings;
+    document.querySelectorAll("#count-seg button").forEach(b => b.classList.toggle("active", b.dataset.count === s.count));
+    $("count-custom").hidden = s.count !== "custom";
+    $("count-custom").value = s.customCount;
+    document.querySelectorAll("#dur-seg button").forEach(b => b.classList.toggle("active", b.dataset.dur === s.dur));
+    if (s.min == null) applyPresetDurations(); else { $("min-dur").value = s.min; $("max-dur").value = s.max; }
+    $("quality").value = s.quality; $("download-quality").value = s.downloadQuality || "480"; $("sub-style").value = s.subStyle; $("whisper-model").value = s.whisperModel; $("language").value = s.language || ""; $("camera-mode").value = s.cameraMode; $("pan-style").value = s.panStyle || "natural";
+    $("opt-subs").checked = s.subs; $("opt-audio").checked = s.audio;
+    $("short-layout").value = layoutValue(s);
+    $("layout-field").hidden = state.format !== "vertical";
+    $("short-layout").disabled = state.format === "landscape";
+    const aiReady = !!(state.ai && state.ai.ready);
+    $("opt-ai").checked = aiReady && s.aiPick !== false;
+    $("opt-ai").disabled = !aiReady;
+    $("opt-ai").title = aiReady ? "AI will review candidate moments for virality." : "Configure Viral clip AI above to turn this on.";
+    $("sub-style").disabled = !s.subs;
+    renderSummary();
+  }
+
+  /* ---------- credit / attribution ---------- */
+  function attribution() {
+    return { creator: $("attr-creator").value.trim(), title: $("attr-title").value.trim(),
+             source_url: $("attr-url").value.trim(), permission: $("attr-permission").checked };
+  }
+  let descTimer = null;
+  function refreshDescription() {
+    clearTimeout(descTimer);
+    descTimer = setTimeout(async () => {
+      const a = attribution();
+      const box = $("attr-preview");
+      const wrap = $("desc-preview-wrap");
+      if (!a.creator) {
+        box.value = "";
+        $("copy-desc").disabled = true;
+        if (wrap) wrap.hidden = true;
+        return;
+      }
+      if (wrap) wrap.hidden = false;
+      try {
+        const res = await fetch("/api/attribution/preview", {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(a) });
+        const data = await res.json();
+        box.value = data.ok ? data.description : "⚠ " + data.error;
+        $("copy-desc").disabled = !data.ok;
+      } catch (e) { box.value = "⚠ Could not reach the server."; $("copy-desc").disabled = true; }
+    }, 300);
+  }
+  function fillAttributionFromYouTube(v) {
+    if (!state.edited.url) $("attr-url").value = v.url;
+    if (v.title && !state.edited.title) $("attr-title").value = v.title;
+    if (v.channel && !state.edited.creator) $("attr-creator").value = v.channel;
+    refreshDescription(); renderSummary();
+  }
+
+  /* ---------- optional viral AI ---------- */
+  function aiMsg(text, isError) {
+    const m = $("ai-msg"); m.className = "msg" + (isError ? " error" : ""); showError(m, text);
+  }
+  function updateAiFields() {
+    const p = $("ai-provider").value;
+    $("ai-base").disabled = p === "off";
+    $("ai-model").disabled = p === "off";
+    $("ai-key").disabled = p !== "openai";
+    $("ai-clear-key").disabled = !(state.ai && state.ai.has_key);
+  }
+  function fillAiForm(cfg) {
+    if (!cfg) return;
+    $("ai-provider").value = cfg.provider || "off";
+    $("ai-preset").value = cfg.preset || "custom";
+    $("ai-base").value = cfg.base_url || "";
+    $("ai-model").value = cfg.model || "";
+    $("ai-key").value = "";
+    $("ai-key").placeholder = cfg.has_key ? "Saved – leave blank to keep" : "Paste your key (not needed for Ollama)";
+    $("ai-state").textContent = cfg.ready ? `Ready · ${cfg.model}` : "Viral AI not configured";
+    if ($("ai-off-note")) $("ai-off-note").hidden = !!cfg.ready;
+    updateAiFields();
+  }
+  async function loadAI() {
+    try {
+      const d = await (await fetch("/api/ai/status")).json();
+      if (!d.ok) throw new Error(d.error || "Could not load AI settings.");
+      state.ai = d; fillAiForm(d); renderSettings();
+    } catch (err) { aiMsg("Could not load the viral AI settings: " + err.message, true); }
+  }
+  function aiPayload(extra) {
+    return Object.assign({ provider: $("ai-provider").value, preset: $("ai-preset").value,
+      base_url: $("ai-base").value.trim(), model: $("ai-model").value.trim(),
+      api_key: $("ai-key").value }, extra || {});
+  }
+  async function saveAI(clearKey) {
+    const buttons = [$("ai-save"), $("ai-test"), $("ai-clear-key")];
+    buttons.forEach(b => { b.disabled = true; });
+    aiMsg(clearKey ? "Removing the saved key…" : "Saving…");
+    try {
+      const res = await fetch("/api/ai/settings", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(aiPayload({ clear_key: !!clearKey })) });
+      const d = await res.json();
+      if (!d.ok) throw new Error(d.error);
+      state.ai = d; fillAiForm(d); renderSettings();
+      aiMsg(d.ready ? `Saved. ${d.provider === "ollama" ? "Local Ollama" : "The AI service"} is ready with ${d.model}.`
+                    : "Saved. Add the missing details to make it ready.", false);
+    } catch (err) { aiMsg(err.message, true); }
+    finally { buttons.forEach(b => { b.disabled = false; }); updateAiFields(); }
+  }
+  async function testAI() {
+    $("ai-test").disabled = true; $("ai-save").disabled = true;
+    aiMsg("Testing the AI connection… a local model can take a few seconds to wake up.");
+    try {
+      const res = await fetch("/api/ai/test", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(aiPayload()) });
+      const d = await res.json();
+      if (!d.ok) throw new Error(d.error);
+      const list = (d.models || []).length ? ` Models on this server: ${d.models.slice(0, 8).join(", ")}.` : "";
+      aiMsg(`Connection works: ${d.model} answered in ${(d.latency_ms / 1000).toFixed(1)}s.${list}`, false);
+    } catch (err) { aiMsg(err.message, true); }
+    finally { $("ai-test").disabled = false; $("ai-save").disabled = false; updateAiFields(); }
+  }
+
+  /* ---------- optional YouTube account ---------- */
+  function ytMsg(text, isError) {
+    const m = $("yt-account-msg"); m.className = "msg" + (isError ? " error" : ""); showError(m, text);
+  }
+  async function loadYouTube() {
+    try {
+      const d = await (await fetch("/api/youtube/status")).json();
+      if (!d.ok) throw new Error(d.error || "Could not check YouTube.");
+      state.youtube = d;
+      $("yt-status-loading").hidden = true;
+      $("yt-disconnected").hidden = !!d.connected;
+      $("yt-connected").hidden = !d.connected;
+      $("yt-connect").hidden = !d.configured;
+      $("yt-not-configured").hidden = !!d.configured;
+      if (d.redirect_uri) $("yt-redirect").textContent = d.redirect_uri;
+      $("yt-setup").open = !d.configured && !d.connected;
+      if (d.connected && d.channel) {
+        $("yt-channel-name").textContent = d.channel.title || "YouTube channel";
+        const bits = [d.channel.handle, d.channel.subscriber_count ? `${d.channel.subscriber_count} subscribers` : ""].filter(Boolean);
+        $("yt-channel-handle").textContent = bits.join(" · ");
+        if (d.channel.thumbnail) $("yt-avatar").src = d.channel.thumbnail;
+      }
+      if (d.error) ytMsg(d.error, true);
+      if (d.connected && !d.channel) ytMsg("Connected, but this Google account has no YouTube channel.", true);
+      if (d.connected && !d.upload_allowed) ytMsg("Connected, but upload permission was not granted. Disconnect and connect again.", true);
+      drawAll();
+    } catch (err) {
+      $("yt-status-loading").hidden = true; $("yt-disconnected").hidden = false;
+      ytMsg("Could not check the YouTube connection: " + err.message, true);
+    }
+  }
+  function handleYouTubeQuery() {
+    const params = new URLSearchParams(location.search);
+    const stateParam = params.get("youtube");
+    if (!stateParam) return;
+    if (stateParam === "connected") ytMsg("YouTube connected. Render a clip, then press “Publish to YouTube”.", false);
+    else ytMsg(params.get("message") || "YouTube sign-in did not finish. Please try again.", true);
+    openSettings("youtube");
+    history.replaceState({}, "", location.pathname + location.hash);
+  }
+
+  function openPublish(idx) {
+    const c = state.clips[idx];
+    if (!c || !c.rendered) { msg("Render the clip first, then publish it.", true); return; }
+    if (!state.youtube || !state.youtube.connected) {
+      openSettings("youtube");
+      ytMsg("Connect your YouTube channel first, then publish the clip.", true);
+      return;
+    }
+    state.publishing = idx;
+    const sourceTitle = attribution().title || (state.youtubeLink && state.youtubeLink.title) || "";
+    const baseTitle = c.title || (c.hook ? c.hook : `Clip ${c.rank}${sourceTitle ? " – " + sourceTitle : ""}`);
+    $("yt-publish-clip").textContent = `Clip ${c.rank} · ${Math.round(c.end - c.start)}s · ${c.rendered.filename}`;
+    $("yt-publish-title-input").value = baseTitle.slice(0, 100);
+    $("yt-publish-desc-input").value = c.description || "";
+    $("yt-publish-privacy").value = "private";
+    $("yt-publish-kids").checked = false;
+    $("yt-publish-progress").hidden = true; setBar($("yt-publish-bar"), 0);
+    $("yt-publish-result").hidden = true; $("yt-publish-link").textContent = "";
+    showError($("yt-publish-msg"), "");
+    const go = $("yt-publish-go"); go.disabled = false; go.textContent = "Upload to YouTube";
+    $("yt-publish-modal").hidden = false;
+  }
+  async function publishToYouTube() {
+    const idx = state.publishing, c = state.clips[idx];
+    if (!c || !c.rendered) return;
+    const title = $("yt-publish-title-input").value.trim();
+    const description = $("yt-publish-desc-input").value.trim();
+    const creator = attribution().creator;
+    if (!title) { showError($("yt-publish-msg"), "Please enter a YouTube title."); return; }
+    if (!description) { showError($("yt-publish-msg"), "Keep the generated description, which credits the creator."); return; }
+    if (!creator || !description.toLowerCase().includes(creator.toLowerCase())) {
+      showError($("yt-publish-msg"), "The description must keep the original creator's name. Keep the generated credit text.");
+      return;
+    }
+    if (!description.toLowerCase().includes("disclaimer")) {
+      showError($("yt-publish-msg"), "The description must keep the disclaimer. Keep the generated description.");
+      return;
+    }
+    const go = $("yt-publish-go"); go.disabled = true; go.textContent = "Uploading…";
+    showError($("yt-publish-msg"), ""); $("yt-publish-progress").hidden = false; setBar($("yt-publish-bar"), 0);
+    try {
+      const res = await fetch("/api/youtube/upload", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ upload_id: state.upload.upload_id, filename: c.rendered.filename,
+          title, description, creator, privacy: $("yt-publish-privacy").value,
+          made_for_kids: $("yt-publish-kids").checked }) });
+      const d = await res.json();
+      if (!d.ok) throw new Error(d.error);
+      pollPublish(d.job_id, idx);
+    } catch (err) {
+      showError($("yt-publish-msg"), err.message);
+      go.disabled = false; go.textContent = "Upload to YouTube";
+    }
+  }
+  function pollPublish(jobId, idx) {
+    const tick = async () => {
+      try {
+        const d = await (await fetch("/api/jobs/" + jobId)).json();
+        if (!d.ok) throw new Error(d.error);
+        const job = d.job;
+        setBar($("yt-publish-bar"), job.available_progress);
+        $("yt-publish-msg").className = "msg";
+        showError($("yt-publish-msg"), job.message || "");
+        if (["completed", "failed", "cancelled"].includes(job.status)) {
+          const go = $("yt-publish-go"); go.disabled = false; go.textContent = "Upload to YouTube";
+          if (job.status === "completed" && job.result.youtube) {
+            const info = job.result.youtube;
+            state.clips[idx].youtube = info;
+            refreshCard(idx);
+            $("yt-publish-result").hidden = false;
+            const a = $("yt-publish-link"); a.href = info.url; a.textContent = "Open on YouTube: " + info.url;
+            showError($("yt-publish-msg"), "");
+            $("yt-publish-progress").hidden = true;
+          } else {
+            showError($("yt-publish-msg"), job.error || "The upload did not finish.");
+          }
+          return;
+        }
+      } catch (err) { showError($("yt-publish-msg"), "Lost contact with the server: " + err.message); return; }
+      setTimeout(tick, 800);
+    };
+    tick();
+  }
+
+  /* ---------- summary + start button ---------- */
+  function missingItems() {
+    const miss = [];
+    if (!state.ffmpegOk) miss.push("FFmpeg installed (see the red banner)");
+    if (!state.upload) miss.push("a video (upload or YouTube download)");
+    if (!state.format) miss.push("a format");
+    if (!attribution().creator) miss.push("the original creator name");
+    if (!attribution().permission) miss.push("the permission checkbox");
+    return miss;
+  }
+  function updateRail() {
+    const done = [!!state.upload, !!state.format, !!(state.upload && state.format), !$("results-section").hidden];
+    const current = done.findIndex(d => !d);
+    for (let i = 1; i <= 4; i++) {
+      const li = $("rail-" + i);
+      li.classList.toggle("done", done[i - 1]); li.classList.toggle("active", i - 1 === current);
+    }
+  }
+
+  function renderSummary() {
+    updateRail();
+    const src = state.upload ? `Uploaded file – ${state.upload.original_name}`
+      : state.source ? `YouTube link (${state.source.id}) – ready to download` : "not added yet";
+    document.querySelector('[data-k="source"] b').textContent = src;
+    document.querySelector('[data-k="format"] b').textContent = state.format ? FORMAT_LABEL[state.format] : "not selected yet";
+    document.querySelector('[data-k="config"] b').textContent =
+      `${clipCount()} clips, ${state.settings.min}–${state.settings.max}s each, ${state.settings.quality}p max`
+      + (state.format === "vertical" ? `, ${state.settings.reframe ? "crop to fill" : (state.settings.padStyle === "black" ? "black background" : "blurred background")}` : "");
+    const a = attribution();
+    document.querySelector('[data-k="credit"] b').textContent = a.creator ? `Credit to ${a.creator}` : "creator name needed";
+    const miss = missingItems();
+
+    const fetchBtn = $("yt-fetch-btn");
+    if (fetchBtn) {
+      const canFetch = !!state.youtubeLink && !!a.creator && !!a.permission &&
+                       state.ffmpegOk && !state.running && !state.rendering;
+      fetchBtn.disabled = !canFetch;
+      $("yt-fetch-hint").textContent = !state.youtubeLink ? "Paste a YouTube link above first."
+        : !a.creator ? "Add the original creator name below."
+        : !a.permission ? "Tick the permission checkbox below."
+        : !state.ffmpegOk ? "FFmpeg is not available."
+        : state.running ? "Working…"
+        : "Uses the format and settings on this page.";
+    }
+
+    $("find-btn").disabled = miss.length > 0 || state.running || state.rendering || state.generating || state.gettingMore;
+    $("find-hint").textContent = state.gettingMore ? "Finding more clips…"
+      : state.generating ? "Creating the other clip type…"
+      : state.running ? "Processing…"
+      : miss.length ? "Still needed: " + miss.join(", ") + "."
+      : state.upload && state.upload.analysis && $("results-section").hidden
+        ? "Saved analysis found — use “Create clips from saved analysis” above, or click here to analyse from scratch."
+        : "Everything is ready. Click to start.";
+    renderActionBar();
+    updateResultFormatUI();
+    updateSavedAnalysisUI();
+  }
+
+  /* always-visible summary bar: shows the current choices and one clear action */
+  function renderActionBar() {
+    const bar = $("action-bar");
+    if (!bar) return;
+    const up = state.upload, a = attribution(), miss = missingItems();
+    $("action-source").textContent = up ? (up.original_name || "Video")
+      : state.youtubeLink ? `YouTube link (${state.youtubeLink.video_id})` : "No video yet";
+    const bits = [];
+    bits.push(state.format ? FORMAT_LABEL[state.format] : "no format yet");
+    bits.push(`${clipCount()} clip${clipCount() === 1 ? "" : "s"}`, `${state.settings.min}–${state.settings.max}s`, `${state.settings.quality}p`);
+    if (a.creator) bits.push(`Credit: ${a.creator}`);
+    // Show only the single next step so the summary line never gets cut off.
+    let next = "", label = "Find Best Clips";
+    if (!state.ffmpegOk) { next = "fix FFmpeg setup"; label = "Check setup"; }
+    else if (!state.upload) {
+      next = state.youtubeLink ? "download the YouTube video" : "add a video";
+      label = "Add a video";
+    } else if (!state.format) { next = "choose a format"; label = "Choose a format"; }
+    else if (!a.creator) { next = "add the creator's name"; label = "Add creator credit"; }
+    else if (!a.permission) { next = "confirm you have permission"; label = "Confirm permission"; }
+    const shortConfig = `${clipCount()} clip${clipCount() === 1 ? "" : "s"} · ${state.settings.min}–${state.settings.max}s · ${state.settings.quality}p`;
+    $("action-meta").textContent = miss.length ? `Next: ${next} · ${shortConfig}` : bits.join(" · ");
+    const busy = state.running || state.rendering || state.generating || state.gettingMore;
+    const btn = $("action-find-btn");
+    btn.disabled = busy;
+    btn.textContent = busy ? "Working…" : label;
+    btn.title = miss.length ? "Takes you to the next step: " + next : "Find the best moments and suggest clips";
+    bar.classList.toggle("ready", !miss.length);
+  }
+
+  function actionFind() {
+    if (state.running || state.rendering || state.generating || state.gettingMore) return;
+    const miss = missingItems();
+    if (!miss.length) { startJob(); return; }
+    if (!state.ffmpegOk) {
+      $("sys-banner").scrollIntoView({ behavior: "smooth", block: "center" });
+      return;
+    }
+    if (!state.upload) {
+      if (state.youtubeLink) {
+        $("yt-note").scrollIntoView({ behavior: "smooth", block: "center" });
+        showError($("yt-fetch-msg"), miss.join(", ").replace(/^a /, "A ") + " is still needed before downloading.");
+        $("yt-fetch-btn").focus();
+      } else {
+        $("start").scrollIntoView({ behavior: "smooth", block: "center" });
+        showError($("upload-msg"), "Add a video first — upload a file or paste a YouTube link.");
+        $("dropzone").focus();
+      }
+      return;
+    }
+    if (!state.format) {
+      $("format").scrollIntoView({ behavior: "smooth", block: "center" });
+      document.querySelector(".format").focus();
+      return;
+    }
+    if (!attribution().creator) {
+      $("attr-creator").scrollIntoView({ behavior: "smooth", block: "center" });
+      $("attr-creator").focus();
+      return;
+    }
+    $("attr-permission").scrollIntoView({ behavior: "smooth", block: "center" });
+    $("attr-permission").focus();
+  }
+
+  /* ---------- YouTube link ---------- */
+  async function pasteLink() {
+    const url = $("yt-url").value.trim();
+    const previousId = state.youtubeLink && state.youtubeLink.video_id;
+    showError($("yt-error"), "");
+    showError($("yt-fetch-msg"), "");
+    state.youtubeLink = null; state.source = null;
+    $("yt-note").hidden = true;
+    $("paste-btn").disabled = true; $("paste-btn").textContent = "Checking…";
+    try {
+      const res = await fetch("/api/youtube/parse", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url }) });
+      const data = await res.json();
+      if (!data.ok) throw new Error(data.error || "Invalid link.");
+      const v = data.video;
+      if (v.video_id !== previousId) state.edited = { creator: false, title: false, url: false };
+      state.youtubeLink = v; state.source = { type: "youtube", id: v.video_id };
+      $("yt-thumb").src = v.thumbnail;
+      $("yt-title").textContent = v.title || "YouTube video (" + v.video_id + ")";
+      $("yt-channel").textContent = v.channel ? "by " + v.channel : (v.metadata_available ? "" : "Title unavailable (offline or private video)");
+      $("yt-embed").src = v.embed_url;
+      $("yt-preview").hidden = false;
+      $("yt-note").hidden = false;
+      fillAttributionFromYouTube(v);
+    } catch (err) {
+      showError($("yt-error"), err.message);
+    } finally {
+      $("paste-btn").disabled = false; $("paste-btn").textContent = "Paste Link";
+      renderSummary();
+    }
+  }
+
+  /* ---------- upload ---------- */
+  function showUploadInfo(up) {
+    const v = up.video || {};
+    const changed = !state.upload || state.upload.upload_id !== up.upload_id;
+    state.upload = up;
+    try { localStorage.setItem("clipforge_last_upload", up.upload_id); } catch (e) {}
+    if (changed) {
+      state.sets = { vertical: null, landscape: null };
+      state.clips = []; state.shown = []; state.selected = new Set();
+      $("results-section").hidden = true;
+      msg("");
+      showError($("saved-clips-msg"), "");
+    }
+    $("file-video").src = up.preview_url;
+    $("file-name").textContent = up.original_name || "Video";
+    $("file-size").textContent = up.size_bytes ? humanSize(up.size_bytes) : "";
+    $("file-meta").textContent = v.width
+      ? `${fmtTime(v.duration || 0)} · ${v.width}×${v.height} · ${v.fps} fps · ${v.has_audio ? "has audio" : "NO AUDIO TRACK"}`
+      : "";
+    $("file-preview").hidden = false;
+    $("yt-note").hidden = true;
+    $("upload-msg").className = "msg";
+    showError($("upload-msg"), "");
+    showError($("yt-fetch-msg"), "");
+    if (v.has_audio === false) {
+      $("upload-msg").className = "msg error";
+      showError($("upload-msg"), "Warning: this video has no audio track, so speech analysis will not work.");
+    }
+    renderSummary();
+    refreshRecentActive();
+    updateSavedAnalysisUI();
+  }
+
+  /* ---------- recent videos saved on disk ---------- */
+  function fmtDate(ts) {
+    const d = new Date((Number(ts) || 0) * 1000);
+    if (!Number.isFinite(d.getTime()) || d.getTime() <= 0) return "";
+    return d.toLocaleDateString(undefined, { month: "short", day: "numeric" }) + " " +
+           d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  }
+
+  function buildRecentItem(up) {
+    const li = el("li", "recent-item");
+    li.dataset.uploadId = up.upload_id;
+    const main = el("div", "recent-main");
+    const name = el("strong", "", up.original_name || "Video");
+    name.title = up.original_name || "Video";
+    main.append(name);
+    const v = up.video || {};
+    const parts = [];
+    if (v.duration) parts.push(fmtTime(v.duration));
+    if (v.width && v.height) parts.push(`${v.width}×${v.height}`);
+    if (up.size_bytes) parts.push(humanSize(up.size_bytes));
+    if (up.uploaded_at) parts.push(fmtDate(up.uploaded_at));
+    main.append(el("span", "recent-meta", parts.join(" · ")));
+    const badges = el("span", "recent-badges");
+    if (up.source === "youtube") badges.append(el("span", "chip youtube", "YouTube"));
+    if (up.analysis) badges.append(el("span", "chip saved", "Saved analysis"));
+    if (up.rendered_clips) badges.append(el("span", "chip", `${up.rendered_clips} rendered`));
+    if (up.creator) badges.append(el("span", "chip", `Credit: ${up.creator}`));
+    if (badges.childNodes.length) main.append(badges);
+    const actions = el("div", "recent-actions");
+    const pick = el("button", "btn small primary", "Clip this again");
+    pick.type = "button"; pick.dataset.pick = "1";
+    pick.addEventListener("click", (e) => { e.stopPropagation(); selectRecentVideo(up); });
+    actions.append(pick);
+    li.append(main, actions);
+    li.addEventListener("click", () => selectRecentVideo(up));
+    return li;
+  }
+
+  function refreshRecentActive() {
+    document.querySelectorAll("#recent-list .recent-item").forEach((li) => {
+      const active = !!(state.upload && li.dataset.uploadId === state.upload.upload_id);
+      li.classList.toggle("active", active);
+      const b = li.querySelector("button[data-pick]");
+      if (b) { b.textContent = active ? "Selected" : "Clip this again"; b.disabled = active; }
+    });
+  }
+
+  function applyRecentAttribution(up) {
+    state.edited = { creator: false, title: false, url: false };
+    $("attr-creator").value = up.creator || "";
+    $("attr-title").value = up.title || (up.source === "youtube" ? (up.original_name || "") : "");
+    $("attr-url").value = up.source_url || "";
+    refreshDescription();
+  }
+
+  function selectRecentVideo(up) {
+    if (state.running || state.rendering || state.generating || state.gettingMore) {
+      showError($("upload-msg"), "Wait for the current job to finish before switching video."); return;
+    }
+    if (state.upload && state.upload.upload_id === up.upload_id) { refreshRecentActive(); return; }
+    applyRecentAttribution(up);
+    showUploadInfo(up);
+    $("upload-msg").className = "msg ok";
+    showError($("upload-msg"), `Selected “${up.original_name || "video"}” from this computer.`);
+    updateSavedAnalysisUI();
+    $("file-preview").scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+
+  async function loadRecentVideos() {
+    const wrap = $("recent-videos"), list = $("recent-list");
+    if (!wrap || !list) return;
+    try {
+      const data = await (await fetch("/api/uploads")).json();
+      if (!data.ok) throw new Error(data.error || "Could not read saved videos.");
+      const items = data.uploads || [];
+      list.innerHTML = "";
+      items.forEach((up) => list.append(buildRecentItem(up)));
+      wrap.hidden = !items.length;
+      if (!state.upload && items.length) {
+        let last = null;
+        try { last = localStorage.getItem("clipforge_last_upload"); } catch (e) {}
+        const up = (last && items.find((x) => x.upload_id === last)) || items[0];
+        if (up) {
+          applyRecentAttribution(up);
+          showUploadInfo(up);
+          updateSavedAnalysisUI();
+        }
+      }
+      refreshRecentActive();
+    } catch (e) {
+      wrap.hidden = true;
+    }
+  }
+
+  function updateSavedAnalysisUI() {
+    const box = $("saved-analysis");
+    if (!box) return;
+    const up = state.upload;
+    const summary = up && up.analysis;
+    box.hidden = !summary;
+    if (!summary) return;
+    const btn = $("saved-clips-btn"), hint = $("saved-clips-hint");
+    const busy = state.running || state.rendering || state.generating || state.gettingMore;
+    const a = attribution();
+    btn.disabled = busy;
+    if (busy) hint.textContent = "Working…";
+    else if (!state.format) hint.textContent = "Pick a format in Step 2 first (short or landscape).";
+    else if (!a.creator) hint.textContent = "Add the original creator name below.";
+    else if (!a.permission) hint.textContent = "Tick the permission checkbox below.";
+    else {
+      const secs = Math.round(summary.duration || (up.video && up.video.duration) || 0);
+      hint.textContent = `${secs}s analysed · ${summary.language || "language detected"} · ${summary.words || 0} words. No re-transcription.`;
+    }
+  }
+
+  function renderSavedResults(data) {
+    $("results-section").hidden = false;
+    const s = state.upload.analysis || {};
+    const ai = data.ai || {};
+    const aiText = ai.used ? `viral AI: ${ai.model} (${ai.reviewed} reviewed)` : "viral AI not configured";
+    $("score-chip").textContent = ai.used ? "AI Viral Potential" : "AI Estimated Highlight";
+    $("score-note-text").textContent = ai.used
+      ? "These scores blend an AI virality estimate with local speech and audio analysis of this video. They are not real viewer statistics, and they only compare moments within this video."
+      : "These scores come from speech and audio analysis of this video. They are not real viewer statistics, and they only compare moments within this video.";
+    $("analysis-summary").textContent =
+      `Language: ${s.language || "unknown"} · ${s.words || 0} words in ${s.sentences || 0} sentences · saved on this computer · ${aiText}`;
+    const w = data.weights || {};
+    $("weights-text").textContent = "Local score = " + Object.entries(w).map(([k, v]) => `${k} ${Math.round(v * 100)}%`).join(" + ") +
+      ". Clips start and end on sentence boundaries (with a short lead-in), stay inside your chosen duration range, never overlap, and are spread about a minute apart when possible. Repeated content is skipped. " +
+      "These are estimates, not real viewer statistics.";
+    $("result-video").src = state.upload.preview_url;
+    showCandidateSet(data);
+    $("results-section").scrollIntoView({ behavior: "smooth" });
+  }
+
+  async function startFromSavedAnalysis() {
+    const up = state.upload;
+    if (!up || !up.analysis) return;
+    if (state.running || state.rendering || state.generating || state.gettingMore) return;
+    if (!state.format) {
+      state.format = "vertical";
+      document.querySelectorAll(".format").forEach((c) => c.classList.toggle("selected", c.dataset.format === "vertical"));
+      applyPresetDurations(); saveSettings(); renderSettings();
+    }
+    const a = attribution();
+    if (!a.creator) {
+      showError($("saved-clips-msg"), "Add the original creator name so every clip can credit them.");
+      $("attr-creator").scrollIntoView({ behavior: "smooth", block: "center" }); $("attr-creator").focus(); return;
+    }
+    if (!a.permission) {
+      showError($("saved-clips-msg"), "Please confirm that you own this video or have permission to clip it.");
+      $("attr-permission").scrollIntoView({ behavior: "smooth", block: "center" }); $("attr-permission").focus(); return;
+    }
+    showError($("saved-clips-msg"), "");
+    state.generating = true; renderSummary(); updateSavedAnalysisUI(); updateBulk();
+    try {
+      const res = await fetch(`/api/analysis/${up.upload_id}/rerank`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ format: state.format, settings: apiSettings(), attribution: a, exclude: [] }) });
+      const data = await res.json();
+      if (!data.ok) throw new Error(data.error || "Could not create clips from the saved analysis.");
+      if (!data.candidates || !data.candidates.length) {
+        msg("No clips fit the current duration settings. Try a wider duration range or fewer clips, then press the button again.", true);
+        return;
+      }
+      renderSavedResults(data);
+    } catch (err) {
+      showError($("saved-clips-msg"), err.message);
+    } finally {
+      state.generating = false; renderSummary(); updateSavedAnalysisUI();
+      drawAll(); updateBulk();          // cards were built while "generating" was true
+    }
+  }
+
+  function uploadFile(file) {
+    const msg = $("upload-msg"), bar = $("upload-bar"), wrap = $("upload-progress");
+    msg.className = "msg"; showError(msg, "");
+    const exts = (document.body.dataset.exts || "").split(","), maxMb = Number(document.body.dataset.maxMb) || 2048;
+    const ext = "." + file.name.split(".").pop().toLowerCase();
+    if (exts.length && !exts.includes(ext)) { msg.className = "msg error"; showError(msg, `"${ext}" files are not supported. Allowed: ${exts.join(" ")}`); return; }
+    if (file.size > maxMb * 1024 * 1024) { msg.className = "msg error"; showError(msg, `This file is ${humanSize(file.size)}. The maximum is ${maxMb} MB.`); return; }
+    const form = new FormData(); form.append("video", file);
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "/api/upload");
+    wrap.hidden = false; setBar(bar, 0);
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable) setBar(bar, e.loaded / e.total);
+      if (e.lengthComputable && e.loaded === e.total) { msg.className = "msg"; showError(msg, "Verifying the video…"); }
+    };
+    xhr.onerror = () => { wrap.hidden = true; msg.className = "msg error"; showError(msg, "Upload failed. Is the server still running?"); };
+    xhr.onload = () => {
+      wrap.hidden = true;
+      let data = {};
+      try { data = JSON.parse(xhr.responseText); } catch (e) {}
+      if (xhr.status !== 200 || !data.ok) {
+        msg.className = "msg error"; showError(msg, data.error || "Upload failed (status " + xhr.status + ").");
+        return;
+      }
+      showError(msg, "");
+      showUploadInfo(data.upload);
+      loadRecentVideos();
+    };
+    xhr.send(form);
+  }
+
+  /* ---------- processing job ---------- */
+  const ICONS = { pending: "", running: "", done: "✓", failed: "✕", cancelled: "–", unavailable: "🔒" };
+
+  const JOB_IDS = { msg: "job-message", bar: "overall-bar", label: "overall-label", list: "stage-list", err: "job-error" };
+  const RENDER_IDS = { msg: "render-message", bar: "render-bar", label: "render-label", list: "render-stages", err: "render-error" };
+
+  function renderJob(job, ids) {
+    $(ids.msg).textContent = job.message;
+    setBar($(ids.bar), job.available_progress);
+    const pct = Math.round((job.available_progress || 0) * 100);
+    let label;
+    if (job.status === "queued") label = "Waiting for another job to finish…";
+    else if (job.status === "completed") label = "Finished";
+    else if (job.status === "running") {
+      label = `Progress: ${pct}%` + (job.eta_seconds ? ` · about ${fmtTime(job.eta_seconds)} left` : "");
+    } else label = `Progress: ${pct}%`;
+    $(ids.label).textContent = label;
+    const list = $(ids.list); list.innerHTML = "";
+    job.stages.forEach((st, i) => {
+      const li = document.createElement("li"); li.className = "stage " + st.status;
+      const ico = document.createElement("div"); ico.className = "ico"; ico.textContent = ICONS[st.status] || (i + 1);
+      const body = document.createElement("div");
+      const top = document.createElement("div"); top.className = "top";
+      const name = document.createElement("span"); name.textContent = st.label;
+      const detail = document.createElement("span"); detail.className = "detail"; detail.textContent = st.detail;
+      top.append(name, detail); body.append(top);
+      if (st.available && st.status !== "pending") {
+        const p = document.createElement("div"); p.className = "progress";
+        const b = document.createElement("div");
+        b.setAttribute("role", "progressbar"); b.setAttribute("aria-label", st.label + " progress");
+        b.setAttribute("aria-valuemin", "0"); b.setAttribute("aria-valuemax", "100");
+        setBar(b, st.progress); p.append(b); body.append(p);
+      }
+      li.append(ico, body); list.append(li);
+    });
+    showError($(ids.err), job.error ? "Error: " + job.error : "");
+  }
+
+  function apiSettings() {
+    const vertical = state.format === "vertical";
+    return Object.assign({}, state.settings, {
+      count: clipCount(), ai_pick: state.settings.aiPick !== false,
+      reframe: vertical ? state.settings.reframe : true,       // the background layout is a short-video option
+      padStyle: vertical ? state.settings.padStyle : "blur",
+    });
+  }
+
+  function pollJob(jobId, ids, onTick, onDone) {
+    const tick = async () => {
+      try {
+        const data = await (await fetch("/api/jobs/" + jobId)).json();
+        if (!data.ok) throw new Error(data.error);
+        renderJob(data.job, ids);
+        if (onTick) onTick(data.job);
+        if (["completed", "failed", "cancelled"].includes(data.job.status)) { onDone(data.job); return; }
+      } catch (err) {
+        showError($(ids.err), "Lost contact with the server: " + err.message); onDone(null); return;
+      }
+      state.jobTimer = setTimeout(tick, 800);
+    };
+    tick();
+  }
+
+  function finishJob() { state.running = false; hideCancel("cancel-job-btn"); renderSummary(); refreshActiveJobs(); }
+  function showCancel(btnId, jobId) {
+    const b = $(btnId); b.hidden = false; b.disabled = false; b.textContent = "Cancel"; b.dataset.job = jobId;
+    refreshActiveJobs();                     // show the persistent card immediately
+  }
+  function hideCancel(btnId) { $(btnId).hidden = true; }
+  async function cancelJob(btnId) {
+    const b = $(btnId); b.disabled = true; b.textContent = "Cancelling…";
+    try { await fetch(`/api/jobs/${b.dataset.job}/cancel`, { method: "POST" }); } catch (e) { /* polling will show the result */ }
+    refreshActiveJobs();
+  }
+
+  /* ---------- persistent active-job card (also finds a job after a reload) ---------- */
+  const KIND_LABEL = { analysis: "Finding clips", render: "Rendering clips",
+                       download: "Downloading from YouTube", publish: "Publishing to YouTube" };
+  let activeJobId = null, cancellingJobId = null, activeFetching = false;
+
+  function scheduleActiveRefresh(ms) {
+    clearTimeout(state.activeTimer);
+    state.activeTimer = setTimeout(refreshActiveJobs, ms);
+  }
+
+  function renderActiveJob(items) {
+    const box = $("active-job"), primary = items.find(j => j.status === "running") || items[0];
+    if (!primary) {
+      box.hidden = true; activeJobId = null; cancellingJobId = null;
+      document.body.classList.remove("job-active");
+      return;
+    }
+    activeJobId = primary.id;
+    const label = KIND_LABEL[primary.kind] || "Job";
+    $("active-job-title").textContent = items.length > 1 ? `${items.length} jobs active · ${label}` : label;
+    const text = primary.message || "Working…";
+    if ($("active-job-msg").textContent !== text) $("active-job-msg").textContent = text;
+    const pct = Math.round((primary.available_progress || 0) * 100);
+    $("active-job-pct").textContent = primary.status === "queued"
+      ? "Waiting"
+      : primary.eta_seconds ? `${pct}% · ~${fmtTime(primary.eta_seconds)}` : pct + "%";
+    const cancel = $("active-job-cancel"), busy = primary.id === cancellingJobId;
+    cancel.hidden = primary.cancellable === false;
+    cancel.disabled = busy;
+    cancel.textContent = busy ? "Cancelling…" : "Cancel";
+    cancel.title = `Cancel ${label.toLowerCase()}`;
+    box.hidden = false;
+    document.body.classList.add("job-active");
+  }
+
+  async function refreshActiveJobs() {
+    if (activeFetching) return;
+    activeFetching = true;
+    let items;
+    try {
+      const data = await (await fetch("/api/jobs/active")).json();
+      if (!data.ok) throw new Error(data.error || "Could not check running jobs.");
+      items = data.jobs || [];
+    } catch (e) {
+      scheduleActiveRefresh(5000);       // keep the card as it is, retry quietly
+      return;
+    } finally {
+      activeFetching = false;
+    }
+    renderActiveJob(items);
+    scheduleActiveRefresh(items.length ? 1500 : 8000);
+  }
+
+  async function cancelActiveJob() {
+    if (!activeJobId) return;
+    cancellingJobId = activeJobId;
+    const btn = $("active-job-cancel");
+    btn.disabled = true; btn.textContent = "Cancelling…";
+    try {
+      const res = await fetch(`/api/jobs/${activeJobId}/cancel`, { method: "POST" });
+      const data = await res.json();
+      if (!data.ok) cancellingJobId = null;       // already finished; the next check hides the card
+    } catch (e) { cancellingJobId = null; }
+    refreshActiveJobs();
+  }
+
+  function startActiveJobWatch() {
+    $("active-job-cancel").addEventListener("click", cancelActiveJob);
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshActiveJobs(); });
+    window.addEventListener("focus", refreshActiveJobs);
+    refreshActiveJobs();
+  }
+
+  async function startJob() {
+    state.running = true; renderSummary();
+    $("progress-section").hidden = false; $("results-section").hidden = true; showError($("job-error"), ""); updateRail();
+    $("job-message").textContent = "Starting…";
+    $("progress-section").scrollIntoView({ behavior: "smooth" });
+    try {
+      const res = await fetch("/api/jobs", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ upload_id: state.upload.upload_id, format: state.format,
+                               settings: apiSettings(), attribution: attribution() }) });
+      const data = await res.json();
+      if (!data.ok) throw new Error(data.error);
+      clearTimeout(state.jobTimer); showCancel("cancel-job-btn", data.job_id);
+      pollJob(data.job_id, JOB_IDS, null, (job) => {
+        finishJob();
+        if (job && job.status === "completed") renderResults(job.result);
+      });
+    } catch (err) { showError($("job-error"), err.message); finishJob(); }
+  }
+
+  async function startYoutubeJob() {
+    const a = attribution();
+    showError($("yt-fetch-msg"), "");
+    if (!state.youtubeLink) { showError($("yt-fetch-msg"), "Paste a YouTube link first."); return; }
+    if (!a.creator) {
+      showError($("yt-fetch-msg"), "Add the original creator name below so every clip can credit them.");
+      $("attr-creator").scrollIntoView({ behavior: "smooth", block: "center" }); $("attr-creator").focus();
+      return;
+    }
+    if (!a.permission) {
+      showError($("yt-fetch-msg"), "Please confirm that you own this video or have permission to clip it.");
+      $("attr-permission").scrollIntoView({ behavior: "smooth", block: "center" }); $("attr-permission").focus();
+      return;
+    }
+    if (!state.ffmpegOk) { showError($("yt-fetch-msg"), "FFmpeg is not available. See the red banner."); return; }
+
+    if (!state.format) {
+      state.format = "vertical";
+      document.querySelectorAll(".format").forEach(c => c.classList.toggle("selected", c.dataset.format === "vertical"));
+      applyPresetDurations(); saveSettings(); renderSettings();
+    }
+
+    state.running = true; renderSummary();
+    $("progress-section").hidden = false; $("results-section").hidden = true;
+    showError($("job-error"), ""); updateRail();
+    $("job-message").textContent = "Starting the YouTube download…";
+    $("progress-section").scrollIntoView({ behavior: "smooth" });
+    try {
+      const res = await fetch("/api/youtube/fetch", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: state.youtubeLink.url, format: state.format,
+                               settings: apiSettings(), attribution: a }) });
+      const data = await res.json();
+      if (!data.ok) throw new Error(data.error);
+      clearTimeout(state.jobTimer); showCancel("cancel-job-btn", data.job_id);
+      pollJob(data.job_id, JOB_IDS, null, (job) => {
+        finishJob();
+        if (job && job.result && job.result.upload) { showUploadInfo(job.result.upload); loadRecentVideos(); }
+        if (job && job.status === "completed") renderResults(job.result);
+        else if (job && job.status === "failed") showError($("yt-fetch-msg"), job.error || "The download did not finish.");
+        else if (job && job.status === "cancelled") showError($("yt-fetch-msg"), "Download cancelled. Nothing was added.");
+      });
+    } catch (err) { showError($("yt-fetch-msg"), err.message); finishJob(); }
+  }
+
+  /* ---------- results ---------- */
+  const PARTS = [["speech", "Speech"], ["opening", "Opening"], ["moment", "Moment"], ["audio", "Audio"], ["completeness", "Complete"]];
+
+  function el(tag, cls, text) {
+    const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e;
+  }
+  function msg(text, isError) { const m = $("results-msg"); m.className = "msg" + (isError ? " error" : ""); showError(m, text); }
+
+  function cameraForRender(c) {
+    const cam = c.camera || {};
+    return { mode: cam.mode || null, zoom: cam.zoom || 1, cx: cam.cx == null ? null : cam.cx,
+             cy: cam.cy == null ? null : cam.cy, keyframes: cam.keyframes || null };
+  }
+  function cameraEdited(c) {
+    const cam = c.camera || {};
+    return (cam.zoom || 1) > 1.001 || cam.cx != null || cam.cy != null
+      || ["fixed", "manual", "stack"].includes(cam.mode)
+      || !!(cam.keyframes && cam.keyframes.length);
+  }
+  function cameraSummary(c) {
+    const cam = c.camera || {}, parts = [];
+    if ((cam.zoom || 1) > 1.001) parts.push(`${(+cam.zoom).toFixed(2).replace(/0$/, "")}× zoom`);
+    if (cam.mode === "manual") {
+      const n = (cam.keyframes || []).length;
+      parts.push(n > 1 ? `manual pan (${n} keyframes)` : "manual crop");
+    } else {
+      parts.push(cam.mode === "fixed" || cam.cx != null ? "fixed position" : "following the speaker");
+    }
+    return "Your crop: " + parts.join(", ");
+  }
+
+  function updateBulk() {
+    $("selected-count").textContent = state.selected.size + " selected";
+    $("select-all").checked = state.clips.length > 0 && state.selected.size === state.clips.length;
+    const sel = [...state.selected].map(i => state.clips[i]);
+    $("zip-btn").disabled = !(sel.length && sel.every(c => c.rendered));
+    $("zip-btn").title = $("zip-btn").disabled ? "Render the selected clips first" : "Download all selected clips as a ZIP";
+    const busy = state.rendering || state.generating || state.gettingMore;
+    const nothing = !state.clips.length;
+    $("render-selected-btn").disabled = busy || !state.selected.size;
+    $("render-selected-btn").title = !state.selected.size
+      ? "Tick at least one clip first, or use Render all." : "Render the ticked clips.";
+    const all = $("render-all-btn");
+    if (all) {
+      all.disabled = busy || nothing;
+      all.textContent = nothing ? "Render all" : `Render all (${state.clips.length})`;
+      all.title = nothing ? "Find clips first, then render them all." : "Render every clip in this set.";
+    }
+    $("regen-btn").disabled = busy;
+    const more = $("more-btn");
+    if (more) {
+      const full = state.clips.length >= MAX_TOTAL_CLIPS;
+      more.disabled = busy || full || !state.clips.length;
+      more.title = full
+        ? `Maximum ${MAX_TOTAL_CLIPS} suggestions reached. Regenerate for a different set.`
+        : "Add more suggestions from the same video without removing the ones shown";
+    }
+  }
+
+  function sourcePoster(time) {
+    return state.upload ? `/api/frame/${state.upload.upload_id}?t=${Math.max(0, Number(time) || 0).toFixed(1)}` : "";
+  }
+
+  function prepareSourcePreview() {
+    const v = $("result-video");
+    if (!v || !state.upload) return;
+    const first = state.clips[0];
+    const t = first ? Number(first.start) : 0;
+    v.poster = sourcePoster(t);
+    const seek = () => { try { v.currentTime = Math.max(0, t); } catch (e) { /* metadata may still be loading */ } };
+    if (v.readyState >= 1) seek(); else v.addEventListener("loadedmetadata", seek, { once: true });
+  }
+
+  function previewClip(c) {
+    const v = $("result-video");
+    v.poster = sourcePoster(c.start);
+    v.currentTime = c.start; state.previewEnd = c.end;
+    v.play().catch(() => {});
+    v.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+
+  function buildCard(idx) {
+    const c = state.clips[idx];
+    const card = el("article", "card clip"); card.id = "clip-" + idx;
+    const score = el("div", "score"); score.append(el("b", "", String(c.score)), el("small", "", "/ 100"));
+    const body = el("div");
+
+    const top = el("div", "clip-top");
+    const pick = el("label", "toggle"); const cb = document.createElement("input"); cb.type = "checkbox";
+    cb.checked = state.selected.has(idx);
+    cb.addEventListener("change", () => { cb.checked ? state.selected.add(idx) : state.selected.delete(idx); updateBulk(); });
+    pick.append(cb, el("h3", "", "Clip " + c.rank));
+    const chip = el("span", "chip" + (c.ai_picked ? " viral-chip" : ""), c.label);
+    chip.title = c.ai_picked
+      ? "An AI language model rated this moment for short-form virality. It is an estimate, not real viewer data."
+      : "Based on speech and audio analysis, not real viewer data.";
+    top.append(pick, chip);
+    if (c.hook_type) {
+      const ht = el("span", "chip hook-chip", c.hook_type);
+      const extra = (c.hook_tags || []).filter(t => t !== c.hook_type);
+      ht.title = (c.hook_why || "The kind of moment this clip contains.") +
+                 (extra.length ? " Also: " + extra.join(", ") : "");
+      top.append(ht);
+    }
+    body.append(top, el("p", "time", `${fmtTime(c.start)} → ${fmtTime(c.end)} · ${Math.round(c.end - c.start)}s` + (c.rendered && c.rendered.width ? ` · ${c.rendered.width}×${c.rendered.height}` : "") + (c.edited ? " · edited" : "")));
+    if (c.title) body.append(el("p", "clip-title", c.title));
+    if (c.hook) {
+      const hook = el("p", "clip-hook"); hook.append(el("b", "", "Opening line: "), document.createTextNode(c.hook));
+      body.append(hook);
+    }
+
+    const reasons = c.reasons || [];
+    if (reasons.length) {
+      const topReason = el("p", "clip-top-reason");
+      topReason.append(el("b", "", "Top reason: "), document.createTextNode(reasons[0]));
+      body.append(topReason);
+    }
+    if (reasons.length > 1) {
+      const ul = el("ul", "reasons");
+      reasons.slice(1).forEach(r => ul.append(el("li", "", r)));
+      body.append(ul);
+    }
+    if (c.text) body.append(el("blockquote", "", c.text.length > 240 ? c.text.slice(0, 240) + "…" : c.text));
+    const bars = el("div", "bars");
+    const parts = PARTS.concat(c.breakdown && c.breakdown.viral != null ? [["viral", "AI viral"]] : []);
+    parts.forEach(([k, label]) => {
+      const v = c.breakdown ? c.breakdown[k] : null; const d = el("div", "", v == null ? label + " –" : `${label} ${v}`);
+      const bar = el("div", "bar"); const fill = document.createElement("i"); fill.style.width = (v || 0) + "%";
+      bar.append(fill); d.append(bar); bars.append(d);
+    });
+    body.append(bars);
+    if (!c.rendered && cameraEdited(c)) body.append(el("p", "muted small", cameraSummary(c)));
+    else if (!c.rendered && state.format === "vertical" && !state.settings.reframe) {
+      const bg = (c.pad_style || state.settings.padStyle) === "black" ? "black" : "blurred";
+      body.append(el("p", "muted small", `Whole video on a ${bg} background.`));
+    } else if (c.framing && c.framing.note && !c.rendered) body.append(el("p", "muted small", "Framing: " + c.framing.note));
+
+    const actions = el("div", "clip-actions");
+    const prev = el("button", "btn small", "▶ Preview in source"); prev.addEventListener("click", () => previewClip(c));
+    const edit = el("button", "btn small", "Edit · cut & crop"); edit.title = "Trim this clip, split it into two, and change the crop or camera."; edit.addEventListener("click", () => openEdit(idx));
+    const render = el("button", "btn small primary", c.rendered ? "Re-render" : "Render clip");
+    render.disabled = state.rendering || state.generating; render.addEventListener("click", () => startRender([idx]));
+    const copy = el("button", "btn small", "Copy description");
+    copy.addEventListener("click", async () => {
+      try { await navigator.clipboard.writeText(c.description); copy.textContent = "Copied ✓"; }
+      catch (e) { copy.textContent = "Copy failed"; }
+      setTimeout(() => (copy.textContent = "Copy description"), 1500);
+    });
+    if (!c.description) copy.disabled = true;
+    actions.append(render, prev, edit, copy); body.append(actions);
+
+    if (c.rendered) {
+      const r = c.rendered, box = el("div", "rendered");
+      const vid = document.createElement("video"); vid.controls = true; vid.preload = "metadata"; vid.src = r.url;
+      if (state.format === "landscape") vid.className = "land";
+      const meta = el("div", "meta");
+      meta.append(el("strong", "", "Ready: MP4 · " + (r.width && r.height ? `${r.width}×${r.height} · ` : "") + r.size_mb + " MB"),
+                  el("span", "muted small", r.framing_note + (r.subtitle_lines ? ` · ${r.subtitle_lines} subtitle lines` : " · no subtitles")));
+      const adjust = el("button", "btn small", "Edit cut / crop");
+      adjust.title = "Trim, split, or change the camera and crop for this rendered clip, then re-render it.";
+      adjust.addEventListener("click", () => openEdit(idx));
+      meta.append(adjust);
+      const dl = el("a", "btn primary", "⬇ Download MP4"); dl.href = r.download_url; dl.setAttribute("download", r.filename);
+      meta.append(dl);
+      const yt = el("div", "yt-published");
+      if (c.youtube) {
+        const open = el("a", "btn small", "▶ View on YouTube");
+        open.href = c.youtube.url; open.target = "_blank"; open.rel = "noopener";
+        yt.append(el("span", "muted small", `Published (${c.youtube.privacy}):`), open);
+      } else {
+        const pub = el("button", "btn small", "Publish to YouTube");
+        pub.disabled = !(state.youtube && state.youtube.connected);
+        pub.title = pub.disabled ? "Connect your YouTube channel first (Optional · YouTube account)." : "Upload this clip with the creator credit.";
+        pub.addEventListener("click", () => {
+          if (pub.disabled) { openSettings("youtube"); ytMsg("Connect your YouTube channel first.", true); }
+          else openPublish(idx);
+        });
+        yt.append(pub);
+      }
+      meta.append(yt);
+      box.append(vid, meta); body.append(box);
+    }
+    card.append(score, body);
+    return card;
+  }
+
+  function refreshCard(idx) { const old = $("clip-" + idx); if (old) old.replaceWith(buildCard(idx)); }
+  function drawAll() {
+    const list = $("clip-list"); list.innerHTML = "";
+    state.clips.forEach((_, i) => list.append(buildCard(i))); updateBulk();
+  }
+
+  function setClips(cands) {
+    state.clips = cands.map(c => Object.assign({}, c, { camera: { mode: null, zoom: 1, cx: null, cy: null, keyframes: null }, sub_style: "", rendered: null, edited: false }));
+    state.selected.clear(); drawAll();
+  }
+
+  function saveActiveSet() {
+    if (!state.format) return;
+    state.sets[state.format] = { clips: state.clips, shown: state.shown };
+  }
+
+  function updateResultFormatUI() {
+    const seg = $("result-format-seg");
+    if (!seg) return;
+    const busy = state.running || state.rendering || state.generating || state.gettingMore;
+    seg.querySelectorAll("button").forEach(b => {
+      const f = b.dataset.resultFormat;
+      const has = !!(state.sets[f] && state.sets[f].clips.length);
+      b.classList.toggle("active", f === state.format);
+      b.disabled = busy;
+      b.title = has
+        ? `Show the ${f === "vertical" ? "short 9:16" : "long 16:9"} clips already created from this video.`
+        : `Create ${f === "vertical" ? "short 9:16" : "long 16:9"} clips from this same video using the saved analysis.`;
+    });
+    const hint = $("result-format-hint");
+    if (hint) {
+      const other = state.format === "vertical" ? "landscape" : "vertical";
+      const hasOther = !!(state.sets[other] && state.sets[other].clips.length);
+      hint.textContent = state.generating
+        ? "Creating the other clip type from the saved analysis…"
+        : hasOther
+          ? "Both clip types are ready. Switching between them does not download or transcribe the video again."
+          : `Tip: select ${other === "vertical" ? "Short clips" : "Long clips"} to create ${other === "vertical" ? "short 9:16" : "long 16:9"} clips from this same video — no re-download or re-transcription.`;
+    }
+  }
+
+  function withinDurationSetting(cands) {
+    const mn = Number(state.settings.min), mx = Number(state.settings.max);
+    if (!Number.isFinite(mn) || !Number.isFinite(mx)) return { kept: cands, dropped: 0 };
+    const kept = cands.filter(c => {
+      const d = Number(c.duration != null ? c.duration : (Number(c.end) - Number(c.start)));
+      return Number.isFinite(d) && d >= mn - 0.75 && d <= mx + 0.75;
+    });
+    return { kept, dropped: cands.length - kept.length };
+  }
+
+  function showCandidateSet(result) {
+    const filtered = withinDurationSetting(result.candidates || []);
+    state.shown = filtered.kept.map(c => [c.start, c.end]);
+    $("render-status").hidden = true;
+    setClips(filtered.kept);
+    prepareSourcePreview();
+    const notes = [].concat(result.notes || [], result.warnings || []);
+    if (filtered.dropped) {
+      notes.push(`${filtered.dropped} saved clip${filtered.dropped === 1 ? "" : "s"} fell outside the current ` +
+                 `${state.settings.min}–${state.settings.max}s range and ${filtered.dropped === 1 ? "was" : "were"} hidden.`);
+    }
+    msg(notes.join(" "), true);
+    updateRail();
+    updateResultFormatUI();
+    saveActiveSet();
+  }
+
+  function loadSet(format) {
+    const set = state.sets[format];
+    if (!set) return false;
+    state.clips = set.clips;
+    state.shown = set.shown || [];
+    state.selected = new Set();
+    $("render-status").hidden = true;
+    drawAll(); updateBulk();
+    prepareSourcePreview();
+    updateResultFormatUI();
+    return true;
+  }
+
+  async function generateOtherSet(target) {
+    const label = target === "vertical" ? "short 9:16" : "long 16:9";
+    state.generating = true; renderSummary(); updateBulk();
+    msg(`Creating ${label} suggestions from the same video. This reuses the saved transcript and signals, so nothing is downloaded or transcribed again.`);
+    try {
+      const res = await fetch(`/api/analysis/${state.upload.upload_id}/rerank`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ format: target, settings: apiSettings(), attribution: attribution(), exclude: [] }) });
+      const data = await res.json();
+      if (!data.ok) throw new Error(data.error || "Could not create the other clip type.");
+      if (!data.candidates || !data.candidates.length) {
+        state.clips = []; state.shown = []; state.selected = new Set(); drawAll();
+        state.sets[target] = null;
+        msg("No clips fit the current duration settings for this clip type. Try a wider duration range or more clips, then press Regenerate suggestions.", true);
+        return;
+      }
+      showCandidateSet(data);
+      const extra = [].concat(data.notes || [], data.warnings || []).join(" ");
+      msg(`Created ${label} clips from the same downloaded video. Your ${target === "vertical" ? "long" : "short"} clips are kept — switch back at any time.${extra ? " " + extra : ""}`);
+    } catch (err) {
+      msg(err.message, true);
+    } finally {
+      state.generating = false; renderSummary();
+      drawAll(); updateBulk();          // cards were built while "generating" was true
+    }
+  }
+
+  async function switchResultFormat(target) {
+    if (!state.upload || (target !== "vertical" && target !== "landscape")) return;
+    if (state.running || state.rendering || state.generating || state.gettingMore) {
+      msg("Wait for the current job to finish before switching clip type.", true); return;
+    }
+    if (target === state.format) return;
+    saveActiveSet();
+    state.format = target;
+    document.querySelectorAll(".format").forEach(c => c.classList.toggle("selected", c.dataset.format === target));
+    applyPresetDurations(); saveSettings(); renderSettings();
+    if (state.sets[target] && state.sets[target].clips.length) { loadSet(target); msg(""); return; }
+    state.clips = []; state.shown = []; state.selected = new Set();
+    drawAll(); updateBulk();
+    await generateOtherSet(target);
+  }
+
+  function renderResults(result) {
+    $("results-section").hidden = false;
+    const a = result.analysis || {};
+    if (state.upload && !state.upload.analysis) {
+      state.upload.analysis = { duration: state.upload.video && state.upload.video.duration,
+                                language: a.language, words: a.words, sentences: a.sentences };
+      updateSavedAnalysisUI();
+      loadRecentVideos();
+    }
+    const ai = a.ai || {};
+    const aiText = ai.used ? `viral AI: ${ai.model} (${ai.reviewed} reviewed)` : "viral AI not configured";
+    $("score-chip").textContent = ai.used ? "AI Viral Potential" : "AI Estimated Highlight";
+    $("score-note-text").textContent = ai.used
+      ? "These scores blend an AI virality estimate with local speech and audio analysis of this video. They are not real viewer statistics, and they only compare moments within this video."
+      : "These scores come from speech and audio analysis of this video. They are not real viewer statistics, and they only compare moments within this video.";
+    $("analysis-summary").textContent =
+      `Language: ${a.language} · ${a.words} words in ${a.sentences} sentences · transcript: ${a.whisper_model} · ${aiText}`;
+    const w = a.weights || {};
+    $("weights-text").textContent = "Local score = " + Object.entries(w).map(([k, v]) => `${k} ${Math.round(v * 100)}%`).join(" + ") +
+      ". Clips start and end on sentence boundaries (with a short lead-in), stay inside your chosen duration range, never overlap, and are spread about a minute apart when possible. Repeated content is skipped. " +
+      (ai.used ? "Each AI-picked clip blends the AI viral estimate (65%) with the local score (35%). " : "") +
+      "These are estimates, not real viewer statistics. Laughter/applause detection is a simple heuristic and can be wrong.";
+    $("result-video").src = state.upload.preview_url;
+    showCandidateSet(result);
+    $("results-section").scrollIntoView({ behavior: "smooth" });
+  }
+
+  async function getMoreClips() {
+    if (!state.upload || state.running || state.rendering || state.generating || state.gettingMore) return;
+    const room = MAX_TOTAL_CLIPS - state.clips.length;
+    if (room <= 0) { msg(`You already have ${state.clips.length} suggestions, which is the maximum. Remove some or press Regenerate suggestions.`, true); return; }
+    const want = Math.min(MORE_COUNT, room);
+    const btn = $("more-btn"); btn.disabled = true; btn.textContent = "Finding more…";
+    const startRank = state.clips.reduce((m, c) => Math.max(m, Number(c.rank) || 0), 0);
+    state.gettingMore = true; updateBulk(); msg("Looking for more moments in the same video. Nothing is downloaded or transcribed again.");
+    try {
+      const settings = Object.assign(apiSettings(), { count: want });
+      const res = await fetch(`/api/analysis/${state.upload.upload_id}/rerank`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ format: state.format, settings, attribution: attribution(), exclude: state.shown }) });
+      const data = await res.json();
+      if (!data.ok) throw new Error(data.error || "Could not find more clips.");
+      const extra = data.candidates || [];
+      if (!extra.length) {
+        msg(`No more different moments fit these duration settings. Try a wider duration range, or press Regenerate suggestions.`, true);
+        return;
+      }
+      const added = extra.map((c, i) => Object.assign({}, c, {
+        rank: startRank + i + 1,
+        camera: { mode: null, zoom: 1, cx: null, cy: null },
+        sub_style: "", rendered: null, edited: false }));
+      state.clips = state.clips.concat(added);
+      state.shown = state.shown.concat(added.map(c => [c.start, c.end]));
+      state.selected = new Set();
+      drawAll();
+      saveActiveSet();
+      const notes = [].concat(data.notes || [], data.warnings || []).join(" ");
+      msg(`Added ${added.length} more suggestion${added.length === 1 ? "" : "s"} from the same video (${state.clips.length} total).${notes ? " " + notes : ""}`);
+    } catch (err) {
+      msg(err.message, true);
+    } finally {
+      state.gettingMore = false; btn.textContent = "Get more clips"; updateBulk();
+    }
+  }
+
+  async function regenerate() {
+    const btn = $("regen-btn"); btn.disabled = true; btn.textContent = "Working…"; msg("");
+    try {
+      const res = await fetch(`/api/analysis/${state.upload.upload_id}/rerank`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ format: state.format, settings: apiSettings(), attribution: attribution(), exclude: state.shown }) });
+      const data = await res.json();
+      if (!data.ok) throw new Error(data.error);
+      if (!data.candidates.length) {
+        msg("No more different suggestions fit these settings. Try a wider duration range or more clips.", true);
+      } else {
+        state.shown = state.shown.concat(data.candidates.map(c => [c.start, c.end]));
+        setClips(data.candidates);
+        saveActiveSet();
+        if (data.notes.length) msg(data.notes.join(" "), true);
+      }
+    } catch (err) { msg(err.message, true); }
+    finally { btn.disabled = false; btn.textContent = "Regenerate suggestions"; updateBulk(); }
+  }
+
+  /* ---------- rendering ---------- */
+  function startRender(indices) {
+    if (!indices.length) { msg("Tick the clips you want to render first.", true); return; }
+    msg("");
+    state.rendering = true; renderSummary(); drawAll();
+    $("render-status").hidden = false; showError($("render-error"), "");
+    $("render-message").textContent = "Starting…"; setBar($("render-bar"), 0);
+    $("render-status").scrollIntoView({ behavior: "smooth", block: "nearest" });
+    const clips = indices.map(i => { const c = state.clips[i];
+      return { index: c.rank, start: c.start, end: c.end, camera: cameraForRender(c),
+               sub_style: c.sub_style || null, pad_style: c.pad_style || null, title: c.title || "" }; });
+    const done = () => { state.rendering = false; hideCancel("cancel-render-btn"); renderSummary(); drawAll(); };
+    const apply = (job) => {
+      (job.result.rendered || []).forEach(r => {
+        const i = state.clips.findIndex(c => c.rank === r.index);
+        if (i >= 0 && (!state.clips[i].rendered || state.clips[i].rendered.filename !== r.filename)) {
+          state.clips[i].rendered = r; state.clips[i].youtube = null; refreshCard(i);
+        }
+      }); updateBulk();
+    };
+    fetch("/api/render", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ upload_id: state.upload.upload_id, format: state.format, settings: apiSettings(),
+                             attribution: attribution(), clips }) })
+      .then(r => r.json()).then(data => {
+        if (!data.ok) throw new Error(data.error);
+        clearTimeout(state.jobTimer); showCancel("cancel-render-btn", data.job_id);
+        pollJob(data.job_id, RENDER_IDS, apply, (job) => {
+          if (job) { apply(job); const w = (job.result.warnings || []).join(" "); if (w) msg(w, true); }
+          done();
+        });
+      }).catch(err => { showError($("render-error"), err.message); done(); });
+  }
+
+  /* ---------- edit window ---------- */
+  const E = { idx: null, cam: null, plan: null, dragStart: 0, dragging: false, timer: null, keyTime: 0,
+              win: null, playAbs: 0, cutDrag: null, resizing: false, frameTimer: null, pad: null };
+  const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+
+  function videoDuration() {
+    return (state.upload && state.upload.video && state.upload.video.duration) || 0;
+  }
+
+  function clipDuration() {
+    const s = Number($("edit-start").value), e = Number($("edit-end").value);
+    return isFinite(s) && isFinite(e) && e > s ? e - s : 0;
+  }
+  function cutLabel(sec) {
+    const m = Math.floor(sec / 60), s = sec - m * 60;
+    return `${m}:${s < 10 ? "0" : ""}${s % 1 ? s.toFixed(1) : Math.round(s)}`;
+  }
+  function cutWindow(force) {                     // visible slice of the source around the clip
+    const dur = videoDuration();
+    let s = Number($("edit-start").value), e = Number($("edit-end").value);
+    if (!isFinite(s) || s < 0) s = 0;
+    if (!isFinite(e) || e <= s) e = Math.min(dur, s + 30);
+    if (force || !E.win) {
+      const pad = clamp((e - s) * 0.8, 8, 120);
+      let ws = Math.max(0, s - pad), we = Math.min(dur, e + pad);
+      if (we - ws < 8) { ws = Math.max(0, Math.min(s - 4, dur - 8)); we = Math.min(dur, ws + 8); }
+      E.win = { ws, we };
+    }
+    return E.win;
+  }
+  function cutPct(t) {
+    const w = cutWindow(false);
+    return clamp((t - w.ws) / Math.max(0.01, w.we - w.ws), 0, 1) * 100;
+  }
+  function winToTime(clientX) {
+    const r = $("edit-cut-track").getBoundingClientRect(), w = cutWindow(false);
+    return clamp(w.ws + ((clientX - r.left) / Math.max(1, r.width)) * (w.we - w.ws), w.ws, w.we);
+  }
+  function drawCut() {
+    const dur = videoDuration();
+    const s = Number($("edit-start").value), e = Number($("edit-end").value);
+    if (!isFinite(s) || !isFinite(e) || e <= s) return;
+    const w = cutWindow(false);
+    $("edit-cut-range").style.left = cutPct(s) + "%";
+    $("edit-cut-range").style.width = Math.max(0, cutPct(e) - cutPct(s)) + "%";
+    [["start", s], ["end", e]].forEach(([k, t]) => {
+      const h = $("edit-cut-" + k);
+      h.style.left = cutPct(t) + "%";
+      h.setAttribute("aria-valuenow", t.toFixed(1));
+      h.setAttribute("aria-valuemin", (k === "start" ? 0 : 3).toFixed(1));
+      h.setAttribute("aria-valuemax", (k === "start" ? Math.max(0, dur - 3) : dur).toFixed(1));
+      h.setAttribute("aria-valuetext", cutLabel(t));
+    });
+    const play = $("edit-cut-playhead"), p = clamp(E.playAbs, s, e);
+    play.style.left = cutPct(p) + "%";
+    play.setAttribute("aria-valuemin", s.toFixed(1));
+    play.setAttribute("aria-valuemax", e.toFixed(1));
+    play.setAttribute("aria-valuenow", p.toFixed(1));
+    play.setAttribute("aria-valuetext", cutLabel(p));
+    const pLabel = $("edit-cut-playhead-label");
+    if (pLabel) pLabel.textContent = cutLabel(p);
+    const marks = $("edit-cut-keys");
+    if (marks) {
+      marks.innerHTML = "";
+      if (E.cam && E.cam.mode === "manual") {
+        manualKeys().forEach((k) => {                 // one tick per camera keyframe
+          const tick = el("i", "cut-key");
+          tick.style.left = cutPct(s + k.t) + "%";
+          tick.title = `Keyframe ${k.t.toFixed(1)}s`;
+          tick.addEventListener("pointerdown", (ev) => { ev.stopPropagation(); setKeyTime(k.t); });
+          marks.append(tick);
+        });
+      }
+    }
+    $("edit-cut-window-label").textContent = `${cutLabel(w.ws)} – ${cutLabel(w.we)} of ${cutLabel(dur)}`;
+    $("edit-cut-duration").textContent = `${(e - s).toFixed(1)}s selected`;
+  }
+  function syncPlayhead() {                        // one playhead drives the frame, the cut, manual keyframes
+    const s = Number($("edit-start").value), dur = clipDuration();
+    if (!isFinite(s) || !isFinite(dur)) return;
+    E.playAbs = clamp(isFinite(E.playAbs) ? E.playAbs : s, s, s + dur);
+    E.keyTime = clamp(E.playAbs - s, 0, dur);
+    $("edit-key-time").max = String(dur || 1);
+    $("edit-key-time").value = String(E.keyTime);
+    $("edit-key-time-val").textContent = `${E.keyTime.toFixed(1)}s / ${dur.toFixed(1)}s`;
+    if (E.cam.mode === "manual") {
+      const p = keyPositionAt(E.keyTime);
+      E.cam.cx = p.cx; E.cam.cy = p.cy;
+      setKeyZoomUI(p.z);
+    } else {
+      setKeyZoomUI(E.cam.zoom);
+    }
+    drawCut(); drawBox();
+  }
+  function setPlayhead(t, loadFrame = true) {
+    const s = Number($("edit-start").value), dur = clipDuration();
+    if (!isFinite(s) || !isFinite(dur)) return;
+    E.playAbs = clamp(Number(t) || 0, s, s + dur);
+    syncPlayhead();
+    if (loadFrame) loadEditFrame();
+  }
+  function setTrim(which, t, dragging) {           // move one end of the clip, keeping it at least 3s
+    const dur = videoDuration(), w = cutWindow(false);
+    let s = Number($("edit-start").value), e = Number($("edit-end").value);
+    if (!isFinite(s) || s < 0) s = 0;
+    if (!isFinite(e) || e <= s) e = Math.min(dur, s + 30);
+    t = clamp(t, 0, dur);
+    if (which === "start") s = clamp(t, dragging ? w.ws : 0, e - 3);
+    else e = clamp(t, s + 3, dragging ? w.we : dur);
+    $("edit-start").value = s.toFixed(1);
+    $("edit-end").value = e.toFixed(1);
+    E.plan = null;
+    E.playAbs = clamp(E.playAbs, s, e);
+    syncPlayhead();
+    if (dragging) queueFrame(); else loadEditFrame();
+    scheduleFraming();
+  }
+  function queueFrame() {
+    clearTimeout(E.frameTimer);
+    E.frameTimer = setTimeout(loadEditFrame, 120);
+  }
+  function manualKeys() {
+    if (!E.cam) return [];
+    if (!Array.isArray(E.cam.keyframes)) E.cam.keyframes = [];
+    return E.cam.keyframes;
+  }
+  function keyZoomOf(k) {                           // per-keyframe zoom, falling back to the clip zoom
+    if (!E.cam) return 1;
+    return k && k.z != null && isFinite(k.z) ? clamp(Number(k.z), 1, 4) : E.cam.zoom;
+  }
+  function keyPositionAt(t) {                       // eased position (and zoom) between hand-placed keyframes
+    const keys = manualKeys();
+    if (!keys.length) return Object.assign({ z: E.cam.zoom }, boxCenter());
+    if (keys.length === 1) return { cx: keys[0].cx, cy: keys[0].cy, z: keyZoomOf(keys[0]) };
+    if (t <= keys[0].t) return { cx: keys[0].cx, cy: keys[0].cy, z: keyZoomOf(keys[0]) };
+    const last = keys[keys.length - 1];
+    if (t >= last.t) return { cx: last.cx, cy: last.cy, z: keyZoomOf(last) };
+    let i = 1;
+    while (i < keys.length - 1 && keys[i].t < t) i++;
+    const a = keys[i - 1], b = keys[i], u = clamp((t - a.t) / Math.max(0.001, b.t - a.t), 0, 1);
+    const s = u * u * (3 - 2 * u);
+    const za = keyZoomOf(a), zb = keyZoomOf(b);
+    return { cx: a.cx + (b.cx - a.cx) * s, cy: a.cy + (b.cy - a.cy) * s, z: za + (zb - za) * s };
+  }
+  function setKeyZoomUI(z) {
+    const slider = $("edit-key-zoom"), label = $("edit-key-zoom-val");
+    if (!slider || !label) return;
+    slider.value = String(Math.round(clamp(z, 1, 4) * 100));
+    label.textContent = clamp(z, 1, 4).toFixed(2).replace(/0$/, "").replace(/\.$/, "") + "×";
+  }
+  function applyKeyZoom(z) {                         // set the zoom of the keyframe at the playhead
+    z = clamp(Number(z) || 1, 1, 4);
+    const keys = manualKeys(), t = Number(E.keyTime.toFixed(2));
+    let near = keys.find(k => Math.abs(k.t - t) <= 0.2);
+    if (!near) {
+      const c = boxCenter();
+      near = { t, cx: c.cx, cy: c.cy };
+      keys.push(near); keys.sort((a, b) => a.t - b.t);
+    }
+    if (Math.abs(z - E.cam.zoom) <= 0.005) delete near.z;   // same as the clip zoom: follow it
+    else near.z = Math.round(z * 100) / 100;
+    renderKeyList(); setKeyZoomUI(keyZoomOf(near)); drawBox(); drawCut();
+  }
+  function setKeyTime(t, loadFrame = true) {
+    const s = Number($("edit-start").value);
+    setPlayhead((isFinite(s) ? s : 0) + (isFinite(t) ? t : 0), loadFrame);
+  }
+  function recordKeyframe() {
+    const keys = manualKeys(), t = Number(E.keyTime.toFixed(2));
+    const c = boxCenter();
+    const near = keys.find(k => Math.abs(k.t - t) <= 0.3);
+    if (near) { near.t = t; near.cx = c.cx; near.cy = c.cy; }   // keep any per-keyframe zoom
+    else keys.push({ t, cx: c.cx, cy: c.cy });
+    keys.sort((a, b) => a.t - b.t);
+    renderKeyList(); drawCut(); drawPath();
+  }
+  function renderKeyList() {
+    const wrap = $("edit-keys"), keys = manualKeys();
+    wrap.innerHTML = "";
+    if (!keys.length) { wrap.append(el("span", "muted small", "No keyframes yet - drag the box to add one.")); return; }
+    keys.forEach((k, i) => {
+      const chip = el("span", "key-chip");
+      const z = keyZoomOf(k);
+      const zoomTxt = Math.abs(z - E.cam.zoom) > 0.005 ? ` · ${z.toFixed(2).replace(/0$/, "").replace(/\.$/, "")}×` : "";
+      const go = el("button", "", `${k.t.toFixed(1)}s${zoomTxt}`);
+      go.type = "button"; go.title = "Jump to this keyframe";
+      go.addEventListener("click", () => setKeyTime(k.t));
+      const del = el("button", "key-del", "×");
+      del.type = "button"; del.title = `Delete keyframe ${i + 1}`;
+      del.addEventListener("click", () => {
+        keys.splice(keys.indexOf(k), 1);
+        if (E.cam.mode === "manual") {
+          const p = keyPositionAt(E.keyTime);
+          E.cam.cx = p.cx; E.cam.cy = p.cy;
+        }
+        renderKeyList(); drawBox(); drawCut();
+      });
+      chip.append(go, del); wrap.append(chip);
+    });
+  }
+
+  function windowFrac(zoom) {                       // crop window as a fraction of the source picture
+    const v = state.upload.video, target = state.format === "vertical" ? 9 / 16 : 16 / 9;
+    const wh = v.width / v.height >= target ? 1 : (v.width / target) / v.height;
+    const ww = v.width / v.height >= target ? (v.height * target) / v.width : 1;
+    return { wn: ww / zoom, hn: wh / zoom, wn1: ww, hn1: wh };
+  }
+  function boxCenter() {
+    const p = E.plan || {};
+    return { cx: E.cam.cx != null ? E.cam.cx : (p.cx != null ? p.cx : 0.5), cy: E.cam.cy != null ? E.cam.cy : (p.cy != null ? p.cy : 0.5) };
+  }
+  function drawBox() {
+    const effZoom = E.cam.mode === "manual" ? keyPositionAt(E.keyTime).z : E.cam.zoom;
+    const { wn, hn } = windowFrac(effZoom); const c = boxCenter();
+    const cx = clamp(c.cx, wn / 2, 1 - wn / 2), cy = clamp(c.cy, hn / 2, 1 - hn / 2), b = $("edit-crop-box");
+    b.style.left = ((cx - wn / 2) * 100) + "%"; b.style.top = ((cy - hn / 2) * 100) + "%";
+    b.style.width = (wn * 100) + "%"; b.style.height = (hn * 100) + "%";
+    b.hidden = E.cam.mode === "stack";
+    $("edit-zoom-val").textContent = E.cam.zoom.toFixed(2).replace(/0$/, "").replace(/\.$/, "") + "×";
+    if (E.cam.mode === "manual") setKeyZoomUI(effZoom);
+    $("edit-crop-size").textContent = E.cam.mode === "stack"
+      ? "Stacked view – both speakers, no crop."
+      : `Keeps ${Math.round(wn * 100)}% wide × ${Math.round(hn * 100)}% tall. Drag inside the box to move the crop, or drag a corner to resize it.`;
+    $("edit-camera-row").hidden = false;
+    $("edit-manual").hidden = E.cam.mode !== "manual";
+    if (E.cam.mode === "manual") renderKeyList();
+    drawPath();
+  }
+  function drawPath() {
+    let pts = (E.plan && E.plan.path_preview) || [];
+    let manual = false;
+    if (E.cam && E.cam.mode === "manual") {
+      const keys = manualKeys();
+      if (keys.length > 1) {
+        const dur = clipDuration(), step = Math.max(0.05, dur / 120);
+        pts = [];
+        for (let t = 0; t <= dur + 0.001; t += step) {
+          const p = keyPositionAt(Math.min(t, dur));
+          pts.push([Math.min(t, dur), p.cx]);
+        }
+        manual = true;
+      }
+    }
+    const xs = pts.map(p => p[1]);
+    const show = manual ? pts.length > 2 && (Math.max(...xs) - Math.min(...xs)) > 0.002
+      : E.cam.mode === "track" && pts.length > 2 && (Math.max(...xs) - Math.min(...xs)) > 0.02 && E.cam.cx == null;
+    $("edit-path-wrap").hidden = !show;
+    if (!show) { $("edit-path").innerHTML = ""; return; }
+    const tMax = Math.max(...pts.map(p => p[0])) || 1;
+    const poly = pts.map(p => `${(p[0] / tMax * 200).toFixed(1)},${(34 - p[1] * 32).toFixed(1)}`).join(" ");
+    const dots = manual ? manualKeys().map(k =>
+      `<circle cx="${(k.t / Math.max(0.001, tMax) * 200).toFixed(1)}" cy="${(34 - k.cx * 32).toFixed(1)}" r="2.4"></circle>`).join("") : "";
+    $("edit-path").innerHTML = `<polyline points="${poly}"></polyline>${dots}`;
+  }
+  function loadEditFrame() {
+    const dur = videoDuration();
+    const t = clamp(isFinite(E.playAbs) ? E.playAbs : 0, 0, Math.max(0, dur - 0.05));
+    $("edit-frame").src = `/api/frame/${state.upload.upload_id}?t=${t.toFixed(1)}`;
+  }
+  function setMode(m) {
+    E.cam.mode = m; $("edit-camera").value = m;
+    if (m === "fixed" && E.cam.cx == null) E.cam.cx = boxCenter().cx;
+    if (m === "manual") {
+      if (!Array.isArray(E.cam.keyframes)) E.cam.keyframes = [];
+      if (!E.cam.keyframes.length) {
+        const c = boxCenter();
+        E.cam.cx = c.cx; E.cam.cy = c.cy;
+        recordKeyframe();
+      } else {
+        const p = keyPositionAt(E.keyTime);
+        E.cam.cx = p.cx; E.cam.cy = p.cy;
+      }
+      setKeyTime(E.keyTime, true);
+    }
+    if (m === "track" || m === "stack") E.cam.cx = null;
+    drawBox();
+  }
+  async function runFraming() {
+    if (E.cam && E.cam.mode === "manual") { $("edit-note").textContent = "Using your manual camera path."; return; }
+    const s = Number($("edit-start").value), e = Number($("edit-end").value);
+    if (!(e > s)) return;
+    $("edit-note").textContent = "Looking for the speaker…";
+    try {
+      const res = await fetch("/api/framing", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ upload_id: state.upload.upload_id, start: s, end: e, format: state.format, zoom: E.cam.zoom,
+                               mode: E.cam.mode, panStyle: state.settings.panStyle || "natural" }) });
+      const d = await res.json(); if (!d.ok) throw new Error(d.error);
+      if (E.cam.mode === "track" && E.cam.zoom <= 1.001 && d.zoom > 1.001) {
+        E.cam.zoom = d.zoom; $("edit-zoom").value = Math.round(d.zoom * 100);
+      }
+      E.plan = d; $("edit-note").textContent = d.note; drawBox();
+    } catch (err) { $("edit-note").textContent = ""; showError($("edit-error"), err.message); }
+  }
+  function scheduleFraming() {
+    clearTimeout(E.timer);
+    if (E.cam.mode === "manual") return;
+    if (E.cam.mode === "track" || E.cam.cx == null) E.timer = setTimeout(runFraming, 700);
+  }
+
+  /* the preview can play the source video in place, while the crop box stays over it */
+  function ensureEditVideo() {
+    const v = $("edit-video");
+    if (state.upload && v.dataset.uploadId !== state.upload.upload_id) {
+      v.dataset.uploadId = state.upload.upload_id;
+      v.src = state.upload.preview_url;
+      v.load();
+    }
+    return v;
+  }
+  function showEditVideo(on) {
+    const v = $("edit-video"), img = $("edit-frame");
+    v.hidden = !on;
+    img.style.visibility = on ? "hidden" : "";
+  }
+  function toggleEditPlayback() {
+    if ($("edit-modal").hidden) return;
+    const v = ensureEditVideo();
+    if (!v.paused) { v.pause(); return; }
+    const s = Number($("edit-start").value), e = Number($("edit-end").value);
+    if (!(e > s)) return;
+    if (v.currentTime < s + 0.01 || v.currentTime >= e - 0.05) v.currentTime = E.playAbs;
+    showEditVideo(true);
+    v.muted = true;
+    v.play().catch(() => showEditVideo(false));
+  }
+
+  function openEdit(idx) {
+    const c = state.clips[idx], dur = state.upload.video.duration;
+    E.idx = idx; E.plan = c.framing ? { cx: c.framing.cx, cy: c.framing.cy, note: c.framing.note, path_preview: c.framing.path_preview } : null;
+    const cam = c.camera || {};
+    const keys = Array.isArray(cam.keyframes)
+      ? cam.keyframes.map(k => {
+          const item = { t: Math.max(0, Number(k.t) || 0), cx: clamp(Number(k.cx), 0, 1), cy: clamp(Number(k.cy), 0, 1) };
+          const z = Number(k.z);
+          if (k.z != null && isFinite(z)) item.z = clamp(z, 1, 4);
+          return item;
+        })
+      : [];
+    keys.sort((a, b) => a.t - b.t);
+    E.cam = { mode: cam.mode || state.settings.cameraMode || "track", zoom: cam.zoom || 1,
+              cx: cam.cx == null ? null : cam.cx, cy: cam.cy == null ? null : cam.cy, keyframes: keys };
+    E.pad = c.pad_style || "";
+    E.keyTime = 0;
+    $("edit-title").textContent = "Edit clip " + c.rank;
+    $("edit-start").value = c.start.toFixed(1); $("edit-end").value = c.end.toFixed(1);
+    $("edit-times-hint").textContent = `Video length: ${fmtTime(dur)}. Drag the timeline handles to cut this clip, click the timeline to move the playhead, and use Split to make two clips. A clip must be 3–600 seconds.`;
+    $("edit-style").value = c.sub_style || ""; $("edit-camera").value = E.cam.mode;
+    $("edit-zoom").value = Math.round(E.cam.zoom * 100);
+    E.win = null;
+    E.playAbs = c.start + (E.cam.mode === "manual" ? 0 : (c.end - c.start) / 2);
+    cutWindow(true);
+    $("edit-key-time").max = String(Math.max(0.1, c.end - c.start));
+    $("edit-key-time").value = "0";
+    $("edit-key-time-val").textContent = `0.0s / ${(c.end - c.start).toFixed(1)}s`;
+    showError($("edit-error"), "");
+    $("edit-note").textContent = E.plan ? (E.plan.note || "") : "";
+    const padding = state.format === "vertical" && !state.settings.reframe && E.cam.mode !== "stack"
+      && !(E.cam.zoom > 1.001) && E.cam.cx == null && E.cam.cy == null
+      && !(E.cam.keyframes && E.cam.keyframes.length);
+    const bg = (c.pad_style || state.settings.padStyle) === "black" ? "black" : "blurred";
+    $("edit-crop-help").textContent = E.cam.mode === "manual"
+      ? "Manual camera: move the playhead, then drag the box. Each position is saved as a keyframe and ClipForge pans smoothly between them."
+      : padding
+        ? `The whole picture is fitted on a ${bg} background. Move the box or drag a corner to cut out a part instead.`
+        : "Drag the box to move the crop; drag a corner to resize it. Zoom in to cut off captions or text that are already burned into your video.";
+    $("edit-pad-row").hidden = !(state.format === "vertical" && !state.settings.reframe);
+    $("edit-pad-style").value = E.pad;
+    if (E.cam.mode === "manual") {               // show the camera at the start of the clip
+      const p = keyPositionAt(0);
+      E.cam.cx = p.cx; E.cam.cy = p.cy;
+    }
+    renderKeyList();
+    const pv = ensureEditVideo();
+    pv.pause(); showEditVideo(false);
+    syncPlayhead(); loadEditFrame(); $("edit-modal").hidden = false;
+    if (!E.plan && E.cam.mode !== "manual") runFraming();
+  }
+  function closeEdit() {
+    $("edit-modal").hidden = true; E.idx = null;
+    clearTimeout(E.timer); clearTimeout(E.frameTimer);
+    const v = $("edit-video");
+    if (v) { v.pause(); showEditVideo(false); }
+  }
+
+  function saveEdit() {
+    const c = state.clips[E.idx], dur = state.upload.video.duration;
+    const s = Number($("edit-start").value), e = Number($("edit-end").value);
+    if (!isFinite(s) || !isFinite(e) || s < 0 || e > dur + 0.01 || e <= s) { showError($("edit-error"), "Start and end must be inside the video, with end after start."); return; }
+    if (e - s < 3 || e - s > 600) { showError($("edit-error"), "A clip must be between 3 and 600 seconds long."); return; }
+    if (E.cam.mode === "manual" && !manualKeys().length) {
+      showError($("edit-error"), "Add at least one camera keyframe, or choose another camera mode."); return;
+    }
+    const style = $("edit-style").value;
+    const padStyle = $("edit-pad-row").hidden ? (c.pad_style || null) : ($("edit-pad-style").value || null);
+    let keys = null, simplified = 0;
+    if (E.cam.mode === "manual") {                 // keep keyframes attached to the same moments after trimming
+      const shift = s - c.start;
+      const mapped = manualKeys().map(k => {
+        const item = { t: clamp(k.t - shift, 0, e - s), cx: clamp(k.cx, 0, 1), cy: clamp(k.cy, 0, 1) };
+        if (k.z != null && isFinite(k.z)) item.z = clamp(Number(k.z), 1, 4);
+        return item;
+      });
+      const before = mapped.length;
+      keys = simplifyKeys(mapped)
+        .sort((a, b) => a.t - b.t)
+        .filter((k, i, arr) => i === 0 || k.t - arr[i - 1].t > 0.04);
+      simplified = before - keys.length;
+    }
+    const newCam = { mode: E.cam.mode, zoom: E.cam.zoom,
+                     cx: E.cam.mode === "fixed" ? E.cam.cx : null,
+                     cy: E.cam.mode === "manual" ? null : E.cam.cy,
+                     keyframes: keys };
+    const camChanged = JSON.stringify(newCam) !== JSON.stringify(c.camera);
+    const padChanged = padStyle !== (c.pad_style || null);
+    const changed = Math.abs(s - c.start) > 0.01 || Math.abs(e - c.end) > 0.01 || style !== (c.sub_style || "") || camChanged || padChanged;
+    if (Math.abs(s - c.start) > 0.01 && c.description) c.description = c.description.replace(/&t=\d+s/, `&t=${Math.floor(s)}s`);
+    if (Math.abs(s - c.start) > 0.01 || Math.abs(e - c.end) > 0.01) c.framing = null;     // old speaker analysis no longer fits
+    c.start = s; c.end = Math.min(e, dur); c.sub_style = style; c.camera = newCam; c.pad_style = padStyle;
+    if (changed) { c.edited = true; c.rendered = null; c.youtube = null; }
+    const i = E.idx; closeEdit(); refreshCard(i); updateBulk();
+    if (simplified) msg(`Saved. Removed ${simplified} redundant keyframe${simplified === 1 ? "" : "s"} from the straight parts of the path.`);
+  }
+
+  function simplifyKeys(keys) {                     // drop points that sit on a straight line between neighbours
+    const ks = (keys || []).map(k => Object.assign({}, k)).sort((a, b) => a.t - b.t);
+    let changed = true;
+    while (changed && ks.length > 2) {
+      changed = false;
+      for (let i = 1; i < ks.length - 1; i++) {
+        const a = ks[i - 1], b = ks[i], c = ks[i + 1];
+        const span = c.t - a.t;
+        if (span <= 0.05) { ks.splice(i, 1); changed = true; break; }
+        const u = (b.t - a.t) / span;
+        if (u <= 0.12 || u >= 0.88) continue;
+        const za = a.z != null ? a.z : E.cam.zoom, zb = b.z != null ? b.z : E.cam.zoom, zc = c.z != null ? c.z : E.cam.zoom;
+        const dx = Math.abs(b.cx - (a.cx + (c.cx - a.cx) * u));
+        const dy = Math.abs(b.cy - (a.cy + (c.cy - a.cy) * u));
+        const dz = Math.abs(zb - (za + (zc - za) * u));
+        if (dx <= 0.012 && dy <= 0.012 && dz <= 0.02) { ks.splice(i, 1); changed = true; break; }
+      }
+    }
+    return ks;
+  }
+
+  function keysForPart(keys, offset, length, fallback) {
+    const out = (keys || []).map(k => {
+      const item = { t: clamp(k.t - offset, 0, length), cx: clamp(k.cx, 0, 1), cy: clamp(k.cy, 0, 1) };
+      if (k.z != null && isFinite(k.z)) item.z = clamp(Number(k.z), 1, 4);
+      return item;
+    })
+      .sort((a, b) => a.t - b.t)
+      .filter((k, i, arr) => i === 0 || k.t - arr[i - 1].t > 0.04);
+    if (!out.length && fallback) out.push({ t: 0, cx: clamp(fallback.cx, 0, 1), cy: clamp(fallback.cy, 0, 1) });
+    return out;
+  }
+  function splitAtPlayhead() {                      // cut the clip into two clips at the playhead
+    if (E.idx == null) return;
+    showError($("edit-error"), "");
+    const c = state.clips[E.idx];
+    const s = Number($("edit-start").value), e = Number($("edit-end").value), t = E.playAbs;
+    if (!isFinite(s) || !isFinite(e) || e <= s) {
+      showError($("edit-error"), "Set a valid start and end first."); return;
+    }
+    if (t - s < 3 || e - t < 3) {
+      showError($("edit-error"), "Move the playhead so each half is at least 3 seconds long."); return;
+    }
+    if (state.clips.length >= MAX_TOTAL_CLIPS) {
+      showError($("edit-error"), `You already have ${MAX_TOTAL_CLIPS} clips, the maximum. Render or start a new set before splitting.`); return;
+    }
+    const rank = Math.max(...state.clips.map(x => Number(x.rank) || 0)) + 1;
+    if (rank > 999) { showError($("edit-error"), "There are too many clips to number another one. Start a new set before splitting."); return; }
+    const keys = E.cam.mode === "manual" ? manualKeys() : null;
+    if (E.cam.mode === "manual" && !keys.length) {
+      showError($("edit-error"), "Add at least one camera keyframe before splitting a manual-pan clip."); return;
+    }
+    const style = $("edit-style").value, center = boxCenter();
+    const camFor = (offset, length) => ({
+      mode: E.cam.mode, zoom: E.cam.zoom,
+      cx: E.cam.mode === "fixed" ? E.cam.cx : null,
+      cy: E.cam.mode === "manual" ? null : E.cam.cy,
+      keyframes: keys ? keysForPart(keys, offset, length, center) : null
+    });
+    const second = Object.assign({}, c, {
+      rank, start: t, end: e, camera: camFor(t - s, e - t), sub_style: style,
+      framing: null, rendered: null, youtube: null, edited: true,
+      description: c.description ? c.description.replace(/&t=\d+s/, `&t=${Math.floor(t)}s`) : c.description
+    });
+    c.start = s; c.end = t; c.camera = camFor(0, t - s); c.sub_style = style;
+    c.framing = null; c.rendered = null; c.youtube = null; c.edited = true;
+    state.clips.push(second);
+    if (Array.isArray(state.shown)) state.shown.push([t, e]);
+    state.selected.clear();
+    saveActiveSet(); drawAll(); closeEdit();
+    msg(`Clip cut into two: Clip ${c.rank} runs ${fmtTime(s)}–${fmtTime(t)} and Clip ${rank} runs ${fmtTime(t)}–${fmtTime(e)}. Render each part separately.`);
+  }
+
+  function stagePoint(ev) {
+    const r = $("edit-stage").getBoundingClientRect();
+    return { nx: (ev.clientX - r.left) / r.width, ny: (ev.clientY - r.top) / r.height };
+  }
+  function cornerAt(nx, ny) {                      // pointer starts on a crop corner?
+    if (!E.cam || E.cam.mode === "stack") return false;
+    const b = $("edit-crop-box");
+    if (b.hidden) return false;
+    const l = parseFloat(b.style.left) / 100, t = parseFloat(b.style.top) / 100;
+    const w = parseFloat(b.style.width) / 100, h = parseFloat(b.style.height) / 100;
+    return [[l, t], [l + w, t], [l, t + h], [l + w, t + h]]
+      .some(([cx, cy]) => Math.hypot(nx - cx, ny - cy) <= 0.045);
+  }
+  function resizeCrop(nx, ny) {                    // drag a corner towards the middle to crop tighter
+    const { wn1, hn1 } = windowFrac(1), c = boxCenter();
+    let z = 1;
+    if (wn1 < 0.999) z = wn1 / Math.max(0.08, 2 * Math.abs(nx - c.cx));
+    else if (hn1 < 0.999) z = hn1 / Math.max(0.08, 2 * Math.abs(ny - c.cy));
+    z = clamp(z, 1, 4);
+    if (E.cam.mode === "manual") {                  // resize changes this keyframe's zoom
+      const q = Math.round(z * 20) / 20;
+      applyKeyZoom(q);
+      const { wn, hn } = windowFrac(q);
+      if (E.cam.cx != null) E.cam.cx = clamp(E.cam.cx, wn / 2, 1 - wn / 2);
+      if (E.cam.cy != null) E.cam.cy = clamp(E.cam.cy, hn / 2, 1 - hn / 2);
+      recordKeyframe();
+    } else {
+      E.cam.zoom = Math.round(z * 20) / 20;
+      $("edit-zoom").value = Math.round(E.cam.zoom * 100);
+      const { wn, hn } = windowFrac(E.cam.zoom);
+      if (E.cam.cx != null) E.cam.cx = clamp(E.cam.cx, wn / 2, 1 - wn / 2);
+      if (E.cam.cy != null) E.cam.cy = clamp(E.cam.cy, hn / 2, 1 - hn / 2);
+    }
+    drawBox(); scheduleFraming();
+  }
+  function applyDrag(ev, first) {
+    const { nx, ny } = stagePoint(ev), { wn, hn } = windowFrac(E.cam.zoom), cur = boxCenter();
+    if (first) {
+      E.dragStart = nx;
+      E.resizing = cornerAt(nx, ny);
+      if (!E.resizing && E.cam.mode === "track" && wn < 0.999 && Math.abs(nx - cur.cx) > wn / 2) setMode("fixed");
+    }
+    if (E.resizing) { resizeCrop(nx, ny); return; }
+    if (E.cam.mode === "track" && wn < 0.999 && Math.abs(nx - E.dragStart) > 0.02) setMode("fixed");
+    if ((E.cam.mode === "fixed" || E.cam.mode === "manual") && wn < 0.999) E.cam.cx = clamp(nx, wn / 2, 1 - wn / 2);
+    if (hn < 0.999) E.cam.cy = clamp(ny, hn / 2, 1 - hn / 2);
+    if (E.cam.mode === "manual") recordKeyframe();       // dragging paints a keyframe at the playhead
+    drawBox();
+  }
+  function hideBand(frac, where) {                  // zoom just enough to push a band of the picture out of the crop
+    const { hn1 } = windowFrac(1);
+    const z = Math.min(4, Math.max(1, hn1 / (1 - frac)));
+    if (E.cam.mode === "manual") applyKeyZoom(z);
+    else { E.cam.zoom = z; $("edit-zoom").value = Math.round(z * 100); }
+    const { hn } = windowFrac(z);
+    E.cam.cy = where === "bottom" ? Math.max(hn / 2, (1 - frac) - hn / 2) : Math.min(1 - hn / 2, frac + hn / 2);
+    if (E.cam.mode === "manual") recordKeyframe();
+    drawBox(); scheduleFraming();
+  }
+
+  /* ---------- wiring ---------- */
+  async function checkSystem() {
+    try {
+      const data = await (await fetch("/api/system")).json();
+      state.ffmpegOk = !!data.ffmpeg.ok;
+      if (data.problems && data.problems.length) { $("sys-banner").textContent = "⚠ " + data.problems.join("  ·  "); $("sys-banner").hidden = false; }
+    } catch (e) { /* server unreachable: other calls will show errors */ }
+    renderSummary();
+  }
+
+  function init() {
+    loadSettings(); renderSettings(); checkSystem(); loadAI(); startActiveJobWatch();
+    loadYouTube().then(handleYouTubeQuery);
+    loadRecentVideos();
+
+    $("settings-open").addEventListener("click", () => openSettings());
+    document.querySelectorAll("[data-settings-open]").forEach(b =>
+      b.addEventListener("click", () => openSettings()));
+    $("settings-close").addEventListener("click", closeSettings);
+    const settingsBackdrop = document.querySelector("[data-settings-close]");
+    if (settingsBackdrop) settingsBackdrop.addEventListener("click", closeSettings);
+    const settingsDrawer = $("settings-drawer");
+    settingsDrawer.addEventListener("keydown", (e) => {           // keep keyboard focus inside the drawer
+      if (e.key === "Escape") { e.preventDefault(); closeSettings(); return; }
+      if (e.key !== "Tab") return;
+      const items = [...settingsDrawer.querySelectorAll(
+        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])'
+      )].filter(el => el.offsetParent !== null);
+      if (!items.length) return;
+      const first = items[0], last = items[items.length - 1];
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    });
+
+    $("paste-btn").addEventListener("click", pasteLink);
+    $("yt-url").addEventListener("keydown", (e) => { if (e.key === "Enter") pasteLink(); });
+    $("yt-fetch-btn").addEventListener("click", startYoutubeJob);
+
+    const dz = $("dropzone"), fi = $("file-input");
+    dz.addEventListener("click", () => fi.click());
+    dz.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fi.click(); } });
+    fi.addEventListener("change", () => { if (fi.files[0]) uploadFile(fi.files[0]); fi.value = ""; });
+    ["dragenter", "dragover"].forEach(ev => dz.addEventListener(ev, (e) => { e.preventDefault(); dz.classList.add("drag"); }));
+    ["dragleave", "drop"].forEach(ev => dz.addEventListener(ev, (e) => { e.preventDefault(); dz.classList.remove("drag"); }));
+    dz.addEventListener("drop", (e) => { const f = e.dataTransfer.files[0]; if (f) uploadFile(f); });
+
+    [["attr-creator", "creator"], ["attr-title", "title"], ["attr-url", "url"]].forEach(([id, key]) =>
+      $(id).addEventListener("input", () => { state.edited[key] = true; refreshDescription(); renderSummary(); }));
+    $("attr-permission").addEventListener("change", renderSummary);
+    $("copy-desc").addEventListener("click", async () => {
+      try { await navigator.clipboard.writeText($("attr-preview").value); }
+      catch (e) { $("attr-preview").select(); document.execCommand("copy"); }
+      $("copy-desc").textContent = "Copied ✓"; setTimeout(() => ($("copy-desc").textContent = "Copy"), 1500);
+    });
+
+    document.querySelectorAll(".format").forEach(card => card.addEventListener("click", () => {
+      if (state.running || state.rendering || state.generating) return;
+      const target = card.dataset.format;
+      if (state.upload && !$("results-section").hidden) { switchResultFormat(target); return; }
+      state.format = target;
+      document.querySelectorAll(".format").forEach(c => c.classList.toggle("selected", c === card));
+      applyPresetDurations(); saveSettings(); renderSettings();
+    }));
+    $("count-seg").addEventListener("click", (e) => {
+      if (!e.target.dataset.count) return;
+      state.settings.count = e.target.dataset.count; saveSettings(); renderSettings();
+    });
+    $("count-custom").addEventListener("input", (e) => {
+      state.settings.customCount = Math.min(30, Math.max(1, Number(e.target.value) || 1)); saveSettings(); renderSummary();
+    });
+    $("dur-seg").addEventListener("click", (e) => {
+      if (!e.target.dataset.dur) return;
+      state.settings.dur = e.target.dataset.dur; applyPresetDurations(); saveSettings(); renderSettings();
+    });
+    ["min-dur", "max-dur"].forEach(id => $(id).addEventListener("change", () => {
+      let mn = Number($("min-dur").value) || 5, mx = Number($("max-dur").value) || 5;
+      if (mn > mx) [mn, mx] = [mx, mn];
+      state.settings.min = mn; state.settings.max = mx; saveSettings(); renderSettings();
+    }));
+    $("quality").addEventListener("change", (e) => { state.settings.quality = e.target.value; saveSettings(); renderSummary(); });
+    $("download-quality").addEventListener("change", (e) => { state.settings.downloadQuality = e.target.value; saveSettings(); });
+    $("camera-mode").addEventListener("change", (e) => { state.settings.cameraMode = e.target.value; saveSettings(); });
+    $("pan-style").addEventListener("change", (e) => { state.settings.panStyle = e.target.value; saveSettings(); });
+    $("whisper-model").addEventListener("change", (e) => { state.settings.whisperModel = e.target.value; saveSettings(); });
+    $("language").addEventListener("change", (e) => { state.settings.language = e.target.value; saveSettings(); });
+    $("sub-style").addEventListener("change", (e) => { state.settings.subStyle = e.target.value; saveSettings(); });
+    $("opt-subs").addEventListener("change", (e) => { state.settings.subs = e.target.checked; saveSettings(); renderSettings(); });
+    $("short-layout").addEventListener("change", (e) => {
+      const v = e.target.value;
+      state.settings.reframe = v === "fill";
+      state.settings.padStyle = v === "black" ? "black" : "blur";
+      saveSettings(); renderSettings();
+    });
+    $("opt-audio").addEventListener("change", (e) => { state.settings.audio = e.target.checked; saveSettings(); });
+    $("opt-ai").addEventListener("change", (e) => { state.settings.aiPick = e.target.checked; saveSettings(); });
+
+    $("ai-provider").addEventListener("change", updateAiFields);
+    $("ai-preset").addEventListener("change", () => {
+      const preset = state.ai && state.ai.presets ? state.ai.presets[$("ai-preset").value] : null;
+      if (!preset) return;
+      $("ai-provider").value = preset.provider;
+      $("ai-base").value = preset.base_url || "";
+      $("ai-model").value = preset.model || "";
+      updateAiFields();
+    });
+    $("ai-save").addEventListener("click", () => saveAI(false));
+    $("ai-test").addEventListener("click", testAI);
+    $("ai-clear-key").addEventListener("click", () => {
+      if (confirm("Remove the saved AI API key from this computer?")) saveAI(true);
+    });
+
+    $("yt-disconnect").addEventListener("click", async () => {
+      if (!confirm("Disconnect YouTube? This removes the saved token from this computer. Rendered clips stay on disk.")) return;
+      $("yt-disconnect").disabled = true;
+      try {
+        const d = await (await fetch("/api/youtube/disconnect", { method: "POST" })).json();
+        if (!d.ok) throw new Error(d.error);
+        await loadYouTube(); ytMsg("YouTube disconnected.", false);
+      } catch (err) { ytMsg(err.message, true); }
+      finally { $("yt-disconnect").disabled = false; }
+    });
+    $("yt-publish-cancel").addEventListener("click", () => { $("yt-publish-modal").hidden = true; state.publishing = null; });
+    $("yt-publish-go").addEventListener("click", publishToYouTube);
+    $("yt-publish-modal").addEventListener("click", (e) => {
+      if (e.target === $("yt-publish-modal")) { $("yt-publish-modal").hidden = true; state.publishing = null; }
+    });
+
+    const resultSeg = $("result-format-seg");
+    if (resultSeg) resultSeg.addEventListener("click", (e) => {
+      const b = e.target.closest("button[data-result-format]");
+      if (b) switchResultFormat(b.dataset.resultFormat);
+    });
+    $("find-btn").addEventListener("click", startJob);
+    $("action-find-btn").addEventListener("click", actionFind);
+    $("saved-clips-btn").addEventListener("click", startFromSavedAnalysis);
+    $("more-btn").addEventListener("click", getMoreClips);
+    $("regen-btn").addEventListener("click", regenerate);
+    $("cancel-job-btn").addEventListener("click", () => cancelJob("cancel-job-btn"));
+    $("cancel-render-btn").addEventListener("click", () => cancelJob("cancel-render-btn"));
+    $("cleanup-btn").addEventListener("click", async () => {
+      if (!confirm("Delete all uploaded videos, working files and rendered clips from this computer? Download anything you want to keep first.")) return;
+      const out = $("cleanup-msg");
+      try {
+        const d = await (await fetch("/api/cleanup", { method: "POST" })).json();
+        if (!d.ok) throw new Error(d.error);
+        out.textContent = `Deleted ${d.removed} items, freed ${d.freed_mb} MB. Reloading…`; setTimeout(() => location.reload(), 1200);
+      } catch (err) { out.textContent = err.message; }
+    });
+    $("render-selected-btn").addEventListener("click", () => startRender([...state.selected].sort((x, y) => x - y)));
+    $("render-all-btn").addEventListener("click", () => {
+      if (!state.clips.length) { msg("Find clips first, then render them all.", true); return; }
+      if (state.clips.length > 30) {
+        msg("A single render is limited to 30 clips. Tick up to 30 and use Render selected, or split this set.", true); return;
+      }
+      startRender(state.clips.map((_, i) => i));
+    });
+    $("zip-btn").addEventListener("click", () => {
+      const files = [...state.selected].map(i => state.clips[i].rendered && state.clips[i].rendered.filename).filter(Boolean);
+      if (files.length) window.location.href = `/api/zip/${state.upload.upload_id}?files=${encodeURIComponent(files.join(","))}`;
+    });
+    $("select-all").addEventListener("change", (e) => {
+      state.selected.clear(); if (e.target.checked) state.clips.forEach((_, i) => state.selected.add(i));
+      document.querySelectorAll("#clip-list input[type=checkbox]").forEach((cb, i) => { cb.checked = e.target.checked; });
+      updateBulk();
+    });
+    $("edit-cancel").addEventListener("click", closeEdit);
+    $("edit-save").addEventListener("click", saveEdit);
+    $("edit-modal").addEventListener("click", (e) => { if (e.target === $("edit-modal")) closeEdit(); });
+    document.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape") return;
+      if (!$("edit-modal").hidden) closeEdit();
+      if (!$("yt-publish-modal").hidden) { $("yt-publish-modal").hidden = true; state.publishing = null; }
+    });
+    ["edit-start", "edit-end"].forEach(id => $(id).addEventListener("change", () => {
+      E.plan = null; E.win = null;
+      const s = Number($("edit-start").value), e = Number($("edit-end").value);
+      if (isFinite(s) && isFinite(e) && e > s) E.playAbs = clamp(E.playAbs, s, e);
+      cutWindow(true); syncPlayhead(); loadEditFrame(); scheduleFraming();
+    }));
+    const cutTrack = $("edit-cut-track");
+    cutTrack.addEventListener("pointerdown", (ev) => {
+      if (E.idx == null) return;
+      const handle = ev.target.closest(".cut-handle");
+      const playhead = ev.target.closest(".cut-playhead");
+      if (handle) E.cutDrag = handle.id === "edit-cut-start" ? "start" : "end";
+      else if (playhead) E.cutDrag = "play";
+      else { E.cutDrag = "play"; E.playAbs = winToTime(ev.clientX); syncPlayhead(); queueFrame(); }
+      cutTrack.classList.add("dragging");
+      cutTrack.setPointerCapture(ev.pointerId);
+      ev.preventDefault();
+    });
+    cutTrack.addEventListener("pointermove", (ev) => {
+      if (!E.cutDrag || E.idx == null) return;
+      const t = winToTime(ev.clientX);
+      if (E.cutDrag === "start") setTrim("start", t, true);
+      else if (E.cutDrag === "end") setTrim("end", t, true);
+      else { setPlayhead(t, false); queueFrame(); }
+    });
+    ["pointerup", "pointercancel"].forEach(n => cutTrack.addEventListener(n, () => {
+      const wasTrim = E.cutDrag === "start" || E.cutDrag === "end";
+      E.cutDrag = null;
+      cutTrack.classList.remove("dragging");
+      if (wasTrim) { cutWindow(true); drawCut(); }   // grow the view so another drag can go further
+    }));
+    const cutKeys = (which) => (ev) => {
+      if (E.idx == null || (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight")) return;
+      ev.preventDefault();
+      const step = ev.shiftKey ? 5 : 0.5, d = ev.key === "ArrowLeft" ? -step : step;
+      if (which === "play") setPlayhead(E.playAbs + d);
+      else setTrim(which, Number(which === "start" ? $("edit-start").value : $("edit-end").value) + d, false);
+    };
+    $("edit-cut-start").addEventListener("keydown", cutKeys("start"));
+    $("edit-cut-end").addEventListener("keydown", cutKeys("end"));
+    $("edit-cut-playhead").addEventListener("keydown", cutKeys("play"));
+    $("edit-set-start").addEventListener("click", () => setTrim("start", E.playAbs, false));
+    $("edit-set-end").addEventListener("click", () => setTrim("end", E.playAbs, false));
+    $("edit-split").addEventListener("click", splitAtPlayhead);
+    const stage = $("edit-stage");
+    stage.addEventListener("pointerdown", (ev) => { stage.setPointerCapture(ev.pointerId); E.dragging = true; applyDrag(ev, true); });
+    stage.addEventListener("pointermove", (ev) => { if (E.dragging) applyDrag(ev, false); });
+    ["pointerup", "pointercancel"].forEach(n => stage.addEventListener(n, () => { E.dragging = false; E.resizing = false; }));
+    $("edit-camera").addEventListener("change", (ev) => { setMode(ev.target.value); scheduleFraming(); });
+    $("edit-zoom").addEventListener("input", (ev) => { E.cam.zoom = Number(ev.target.value) / 100; drawBox(); scheduleFraming(); });
+    $("edit-hide-bottom").addEventListener("click", () => hideBand(0.18, "bottom"));
+    $("edit-hide-top").addEventListener("click", () => hideBand(0.15, "top"));
+    $("edit-key-time").addEventListener("input", (ev) => setKeyTime(Number(ev.target.value)));
+    $("edit-key-zoom").addEventListener("input", (ev) => {
+      if (E.cam.mode !== "manual") setMode("manual");
+      applyKeyZoom(Number(ev.target.value) / 100);
+    });
+    const editVideo = $("edit-video");
+    editVideo.addEventListener("timeupdate", () => {
+      if (editVideo.hidden) return;
+      const s = Number($("edit-start").value), e = Number($("edit-end").value);
+      if (isFinite(s) && isFinite(e) && e > s && editVideo.currentTime >= e - 0.02) { editVideo.pause(); return; }
+      E.playAbs = editVideo.currentTime; syncPlayhead();
+    });
+    editVideo.addEventListener("pause", () => {
+      if ($("edit-modal").hidden) return;
+      setTimeout(() => {
+        if (editVideo.paused && !$("edit-modal").hidden) { showEditVideo(false); loadEditFrame(); }
+      }, 130);
+    });
+    editVideo.addEventListener("ended", () => { editVideo.pause(); });
+    document.addEventListener("keydown", (e) => {
+      if ($("edit-modal").hidden || e.defaultPrevented) return;
+      const tag = (e.target.tagName || "").toLowerCase();
+      if (["input", "select", "textarea", "button", "summary", "a"].includes(tag)) return;
+      if (e.code === "Space" || e.key === " ") { e.preventDefault(); toggleEditPlayback(); }
+      else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+        e.preventDefault();
+        const step = e.shiftKey ? 5 : 0.5;
+        setPlayhead(E.playAbs + (e.key === "ArrowLeft" ? -step : step));
+      } else if (e.key === "k" || e.key === "K") {
+        e.preventDefault();
+        if (E.cam.mode !== "manual") setMode("manual"); else recordKeyframe();
+      }
+    });
+    $("edit-key-add").addEventListener("click", () => {
+      if (E.cam.mode !== "manual") setMode("manual");
+      else recordKeyframe();
+    });
+    $("edit-key-reset").addEventListener("click", () => {
+      E.cam.keyframes = [];
+      if (E.cam.mode === "manual") {
+        const c = boxCenter();
+        E.cam.cx = c.cx; E.cam.cy = c.cy;
+        recordKeyframe();
+      }
+      renderKeyList(); drawBox();
+    });
+    $("edit-reset-crop").addEventListener("click", () => {
+      E.cam = { mode: state.settings.cameraMode || "track", zoom: 1, cx: null, cy: null, keyframes: [] };
+      $("edit-zoom").value = 100; $("edit-camera").value = E.cam.mode;
+      E.plan = null; renderKeyList(); drawBox(); scheduleFraming();
+    });
+    $("edit-detect").addEventListener("click", runFraming);
+    $("result-video").addEventListener("timeupdate", () => {
+      const v = $("result-video");
+      if (state.previewEnd != null && v.currentTime >= state.previewEnd) { v.pause(); state.previewEnd = null; }
+    });
+  }
+  init();
+})();

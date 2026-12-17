@@ -1,0 +1,22 @@
+# Local/private data
+secrets/
+client_secret.json
+uploads/*
+work/*
+outputs/*
+!uploads/.gitkeep
+!work/.gitkeep
+!outputs/.gitkeep
+
+# Local binaries / large downloads (installed by the user, see README)
+ffmpeg/
+
+# Python
+__pycache__/
+*.py[cod]
+venv/
+.venv/
+
+# OS/editor
+.DS_Store
+Thumbs.db

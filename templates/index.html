@@ -57,7 +57,7 @@
       <div class="card input-card" id="start" tabindex="-1">
         <label for="yt-url" class="step-label">Step 1 · Add your video</label>
         <div class="row">
-          <input id="yt-url" type="text" placeholder="Paste a YouTube video or Shorts link here..." autocomplete="off">
+          <input id="yt-url" type="text" placeholder="Paste a YouTube or Shorts link" autocomplete="off">
           <button id="paste-btn" class="btn primary">Paste Link</button>
         </div>
         <p id="yt-error" class="msg error" hidden></p>
@@ -489,6 +489,7 @@
   <div id="edit-modal" class="modal" hidden>
     <div class="modal-card card" role="dialog" aria-modal="true" aria-labelledby="edit-title">
       <h3 id="edit-title">Edit clip</h3>
+      <div class="modal-body">
 
       <div class="field cut-field">
         <label id="edit-cut-label">Cut this clip</label>
@@ -526,8 +527,8 @@
           <label for="edit-camera" class="muted small">Camera</label>
           <select id="edit-camera"><option value="track">Follow the speaker (cut at pauses)</option><option value="manual">Manual pan (keyframes)</option><option value="fixed">Fixed position</option><option value="stack">Stacked – two speakers</option></select>
         </div>
-        <div id="edit-stage" class="crop-stage"><img id="edit-frame" alt="Video frame"><video id="edit-video" class="edit-video" playsinline preload="metadata" hidden></video><div id="edit-crop-box" class="crop-box"><i class="crop-corner tl"></i><i class="crop-corner tr"></i><i class="crop-corner bl"></i><i class="crop-corner br"></i></div></div>
-        <p class="muted small edit-shortcuts">Shortcuts: <kbd>Space</kbd> play/pause the preview · <kbd>←</kbd>/<kbd>→</kbd> step 0.5s (<kbd>Shift</kbd> 5s) · <kbd>K</kbd> add a keyframe.</p>
+        <div id="edit-stage" class="crop-stage" tabindex="0" role="group" aria-label="Crop preview. Use the arrow keys to move the crop box, or drag it with the mouse."><img id="edit-frame" alt="Video frame"><video id="edit-video" class="edit-video" playsinline preload="metadata" hidden></video><div id="edit-crop-box" class="crop-box"><i class="crop-corner tl"></i><i class="crop-corner tr"></i><i class="crop-corner bl"></i><i class="crop-corner br"></i></div></div>
+        <p class="muted small edit-shortcuts">Shortcuts: <kbd>Space</kbd> play/pause the preview · <kbd>←</kbd>/<kbd>→</kbd> step 0.5s (<kbd>Shift</kbd> 5s) · <kbd>K</kbd> add a keyframe · focus the preview and use the <kbd>arrow keys</kbd> to move the crop (<kbd>Shift</kbd> = bigger steps).</p>
         <div class="zoomrow"><label for="edit-zoom" class="muted small">Crop size (zoom)</label><input id="edit-zoom" type="range" min="100" max="300" step="5" value="100"><span id="edit-zoom-val">1×</span></div>
         <p class="muted small" id="edit-crop-size"></p>
         <div class="field" id="edit-pad-row" hidden>
@@ -558,8 +559,8 @@
           <p class="muted small">Move the playhead, then drag the box to place a camera keyframe at that moment. Each keyframe can keep its own zoom (the slider above), while the crop-size slider sets the default for new keyframes. Two or more keyframes make a smooth pan.</p>
         </div>
         <div class="row-actions">
-          <button type="button" id="edit-hide-bottom" class="btn small">Hide captions at the bottom</button>
-          <button type="button" id="edit-hide-top" class="btn small">Hide text at the top</button>
+          <button type="button" id="edit-hide-bottom" class="btn small" title="Zoom in and move the crop up so captions burned into the bottom of your video are left out">Hide bottom captions</button>
+          <button type="button" id="edit-hide-top" class="btn small" title="Zoom in and move the crop down so titles burned into the top of your video are left out">Hide top text</button>
           <button type="button" id="edit-reset-crop" class="btn small">Reset</button>
           <button type="button" id="edit-detect" class="btn small">Re-detect speaker</button>
         </div>
@@ -568,6 +569,7 @@
           <svg id="edit-path" viewBox="0 0 200 36" preserveAspectRatio="none" role="img" aria-label="Camera path"></svg>
         </div>
         <span id="edit-note" class="muted small" role="status"></span>
+      </div>
       </div>
       <p id="edit-error" class="msg error" hidden></p>
       <div class="modal-actions"><button type="button" id="edit-cancel" class="btn">Cancel</button><button type="button" id="edit-save" class="btn primary">Save changes</button></div>

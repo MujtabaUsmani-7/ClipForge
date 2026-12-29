@@ -74,6 +74,7 @@ def run_render(job_id: str):
     work.mkdir(exist_ok=True)
     out_dir = config.OUTPUT_DIR / upload_id
     out_dir.mkdir(exist_ok=True)
+    existing_outputs = {p.name for p in out_dir.glob("*.mp4")}   # keep earlier renders if this job is cancelled
     words = load_words(work / "transcript.json") if opts["subtitles"] else []
     sentences = []
     try:
@@ -226,8 +227,11 @@ def run_render(job_id: str):
                 jobs.update_stage(job_id, stage["key"], status="cancelled", detail="cancelled")
         for clip in clips:
             for path in out_dir.glob(f"clip{clip['index']}_*.mp4"):
-                if path.name not in finished:
-                    path.unlink(missing_ok=True)          # remove half-written files
+                if path.name not in finished and path.name not in existing_outputs:
+                    try:
+                        path.unlink(missing_ok=True)      # remove half-written files from this job
+                    except OSError:
+                        pass                              # a stopping encoder still holds it; cleanup will remove it later
         raise
 
     if not rendered:

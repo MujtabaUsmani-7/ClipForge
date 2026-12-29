@@ -381,6 +381,7 @@ def render_clip(video_path, meta, clip, fmt, settings, words, work_dir, out_path
         return args
 
     encoder = pick_video_encoder()
+    used_encoder = encoder
     try:
         run_ffmpeg(compose(encoder), dur, on_progress=on_progress, cwd=str(work_dir))
     except ProcessingError as exc:
@@ -391,5 +392,6 @@ def render_clip(video_path, meta, clip, fmt, settings, words, work_dir, out_path
         print(f"[render] {encoder} failed ({exc}); retrying with libx264")
         Path(out_path).unlink(missing_ok=True)
         run_ffmpeg(compose("libx264"), dur, on_progress=on_progress, cwd=str(work_dir))
+        used_encoder = "libx264"
     return {"geometry_note": geo["note"], "geometry_mode": geo["mode"], "subtitle_lines": sub_lines,
-            "width": out_w, "height": out_h, "encoder": encoder}
+            "width": out_w, "height": out_h, "encoder": used_encoder}

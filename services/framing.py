@@ -86,7 +86,6 @@ class _Finder:
             self.hog = hog
         except Exception:
             self.hog = None
-        self.person_budget = 16
         self.backend = "dnn" if self.net is not None else ("haar" if self.frontal is not None else "none")
 
     def _dnn(self, img, min_conf):
@@ -128,8 +127,7 @@ class _Finder:
         """Return faces as (x, y, w, h, confidence) in pixels of `bgr` (one caller at a time)."""
         with self.lock:
             faces = self._find(bgr, thorough)
-            if not faces and allow_person and self.hog is not None and self.person_budget > 0:
-                self.person_budget -= 1
+            if not faces and allow_person and self.hog is not None:
                 faces = self._people(bgr)
         return sorted(faces, key=lambda f: -f[4])[:12]      # a talking-head video never has dozens of faces
 
@@ -253,6 +251,8 @@ def sample_faces(video_path, start, end, src_w, src_h, sample_fps):
     env, speech = _audio_envelope(video_path, start, dur, sample_fps)
     i = 0
     no_face = 0
+    person_calls = 0                  # per-clip HOG budget (resets for every clip, never global)
+    PERSON_BUDGET = 16
     person_every = max(1, int(round(sample_fps * 2.0)))
     try:
         while True:
@@ -270,7 +270,10 @@ def sample_faces(video_path, start, end, src_w, src_h, sample_fps):
                     cut = True
                 else:
                     heat += cv2.resize(diff, (64, 36), interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
-            allow_person = no_face >= max(2, int(round(sample_fps))) and i % person_every == 0
+            allow_person = (no_face >= max(2, int(round(sample_fps))) and i % person_every == 0
+                            and person_calls < PERSON_BUDGET)
+            if allow_person:
+                person_calls += 1
             found = finder.find(frame, allow_person=allow_person, thorough=(i % 3 == 0))
             no_face = 0 if found else no_face + 1
             faces = []
@@ -737,13 +740,13 @@ def plan_framing(video_path, start, end, src_w, src_h, fmt="vertical", zoom=1.0,
         peak = float(smooth.max())
         if peak / len(samples) < 0.012 or peak < 5 * float(smooth.mean()):
             return {**base, "cx": 0.5, "cy": 0.5, "path_preview": [], "punch": punch,
-                    "note": "No face or movement found, so the crop is centred. Use Edit to position it."}
+                    "note": "No face or movement found, so the crop is centred. Drag the box to position it."}
         cols, rows = heat.sum(axis=0), heat.sum(axis=1)
         cx = float((cols * (np.arange(64) + 0.5) / 64).sum() / cols.sum())
         cy = float((rows * (np.arange(36) + 0.5) / 36).sum() / rows.sum())
         return {**base, "cx": round(_clamp(cx, wn / 2, 1 - wn / 2), 4),
                 "cy": round(ycenter(cy - 0.12, 0.2), 4), "path_preview": [], "punch": punch,
-                "note": "No face found, so the crop follows where the movement is. Use Edit to adjust."}
+                "note": "No face found, so the crop follows where the movement is. Drag the box to adjust it."}
 
     des = []
     for (cx, cy, fw, fh) in filled:
@@ -797,7 +800,7 @@ def plan_framing(video_path, start, end, src_w, src_h, fmt="vertical", zoom=1.0,
     else:
         plan["note"] = f"Found {who}. The crop stays steady on them."
     if pair_ok:
-        plan["note"] += " A stacked two-speaker view is also available in Edit."
+        plan["note"] += " A stacked two-speaker view can also be chosen in the clip editor."
     elif stack_mode and fmt != "vertical":
         plan["note"] = "Stacked view is only available for short vertical videos. " + plan["note"]
     elif stack_mode:

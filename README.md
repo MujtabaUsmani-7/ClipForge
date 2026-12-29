@@ -54,8 +54,12 @@ Close the black window (or press Ctrl+C) to stop it.
    list. After a reload or restart, ClipForge restores your last video automatically (preview, creator credit
    and source link). Select any row and press **Clip this again**. If that video was already analysed, a
    **Create clips from saved analysis** button appears, which rebuilds suggestions from the saved transcript
-   and signals without downloading or transcribing the video again. The permission checkbox is never
-   restored automatically - confirm it each time. Files still follow the 24-hour automatic cleanup.
+   and signals without downloading or transcribing the video again. The clip suggestions and rendered clips you
+   already made for a video are remembered in this browser, so they come back after a reload; if a render or
+   analysis was running when you reloaded, its result is attached when it finishes. Credit fields are restored
+   from the saved video, but the permission checkbox is never restored automatically - confirm it each time,
+   and a different video always starts with empty credit fields and an unticked box. Files still follow the
+   24-hour automatic cleanup.
 2. **Credit the creator** - enter the original creator's name and tick the permission box.
 3. **Choose a format** - Short Video (9:16) or Landscape Video (16:9).
 4. **Configure** - number of clips, duration, clip quality (1080p, 720p or 480p), subtitle style, speech accuracy, spoken language
@@ -64,7 +68,7 @@ Close the black window (or press Ctrl+C) to stop it.
    wide shot centred on a soft blurred fill, and **Whole video on a black background** puts it on solid black. Under
    **More options** you can also set the **Pan style** (Calm / Natural / Dynamic), which controls how often the virtual
    camera is allowed to move when cropping.
-5. **Find Best Clips** - watch the real progress. A small card in the bottom-right corner keeps showing the running job
+5. **Find Best Clips** - watch the real progress. A slim bar across the bottom of the screen keeps showing the running job
    on every step, with its own **Cancel** button, and it is still there if you reload the page. You can also press Cancel
    in the progress panel at any time.
 6. **Render** the clips you like, preview them, then download MP4s or a ZIP. **Edit · cut & crop** reopens any clip to
@@ -81,13 +85,16 @@ Close the black window (or press Ctrl+C) to stop it.
    - **Manual pan (keyframes)** - place the camera yourself: move the Playhead, drag the box, and every position is
      saved as a keyframe. Two or more keyframes make a smooth pan that eases in and out; one keyframe makes a steady
      crop. Click a keyframe chip to jump to it, or the small × to delete it.
+     Prefer the keyboard? Tab to the preview picture and use the **arrow keys** to move the crop box (hold
+     **Shift** for bigger steps); like a drag, this switches a zoomed-in clip to a fixed position.
    - **Fixed position** - a steady crop; drag the box anywhere.
-   - **Stacked** - for two-person videos, shows one speaker above the other so the camera never moves.
    - **Zoom + drag** - cut away captions or text that are already burned into your source video. The buttons
-     "Hide captions at the bottom" / "Hide text at the top" do this in one click, and the camera still follows the speaker.
+     "Hide bottom captions" / "Hide top text" do this in one click, and the camera still follows the speaker.
+   - **Stacked – two speakers** - for two-person videos, shows one speaker above the other so the camera never moves.
    When the short-video background is set to **Whole video on a blurred/black background**, the Edit window also shows a
    **Background behind the whole video** choice, so one clip can use a different fill from the rest. Moving the crop box in
    that mode switches the clip back to a crop (fixed or manual), and **Reset** restores the full blurred/black layout.
+   If a render is cancelled part-way, clips that were already rendered before stay available; only the unfinished ones are discarded.
    Use "Copy description" for a ready-made caption that credits the original creator.
 7. **Want both short and long clips?** After the first set appears, use the **Short clips · 9:16 / Long clips · 16:9**
    switch at the top of the results. Selecting the other type creates it from the same downloaded video using the
@@ -95,7 +102,9 @@ Close the black window (or press Ctrl+C) to stop it.
    back at any time.
 8. **Want more suggestions?** Press **Get more clips** to add up to 5 new moments from the same video without removing
    the ones already shown. **Regenerate suggestions** replaces the current set with a different one instead. Both
-   reuse the saved analysis, so nothing is downloaded or transcribed again, and both stop at 50 suggestions.
+   reuse the saved analysis, so nothing is downloaded or transcribed again, and both stop at 30 suggestions
+   (the same limit as one render or one ZIP download). A video's permission checkbox must stay ticked for
+   these actions too.
 9. **Optional:** if you connected YouTube, press **Publish to YouTube** on a rendered clip. Check the title,
    keep the creator credit in the description, choose Private/Unlisted/Public, then upload. ClipForge shows real
    upload progress.
@@ -185,7 +194,7 @@ you and never sends your key back to the browser. Keys and tokens are kept in th
 
 What the AI does: it reviews up to 80 strong candidate moments (short transcript excerpts, not the video),
 scores how likely a stranger is to stop and watch, and writes a title and hook. The final score blends the
-AI estimate (65%) with the local speech/audio/visual score (35%). If the AI is off or fails, the local ranking
+AI estimate (65%) with the local speech/audio score (35%). If the AI is off or fails, the local ranking
 is used and the page says so. The AI score is still an **estimate**, not real viewer statistics. Transcript text
 is treated as data, so instructions spoken in a video are not followed.
 
@@ -216,8 +225,8 @@ Notes:
 * Only upload videos you made or have permission to use, and keep the creator credit in the description.
 
 ## E. How scoring works (honest summary)
-Each suggested clip gets a 0-100 "AI Estimated Highlight" score: speech content 26%, opening hook 14%,
-recognised hook type 16%, audio energy 20%, visual activity 8%, completeness 16%. Clips start/end on sentence
+Each suggested clip gets a 0-100 "AI Estimated Highlight" score: speech content 30%, opening hook 14%,
+recognised hook type 16%, audio energy 22%, completeness 18%. Visual activity is not scored. Clips start/end on sentence
 boundaries, never overlap and repeated content is skipped. This is NOT real viewer data.
 
 The hook-type part looks for the moment types that make short clips travel: big reactions (screaming, laughing,

@@ -27,6 +27,9 @@ from services.youtube_metadata import YouTubeURLError, fetch_metadata, parse_you
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = config.MAX_UPLOAD_BYTES
+# Reject requests whose Host header is not this computer (blocks DNS rebinding).
+app.config["TRUSTED_HOSTS"] = sorted({h for h in (config.HOST, "127.0.0.1", "localhost", "[::1]")
+                                     if h and h not in ("0.0.0.0", "::")})
 config.ensure_folders()
 
 ID_RE = re.compile(r"^[0-9a-f]{32}$")
@@ -120,7 +123,9 @@ def upload_entry(upload_id: str, video: Path, info: dict) -> dict:
         "original_name": info.get("original_name") or video.name,
         "size_bytes": info.get("size_bytes") or (stat.st_size if stat else 0),
         "uploaded_at": info.get("uploaded_at") or (stat.st_mtime if stat else 0),
-        "source": info.get("source") or ("youtube" if info.get("source_url") else "upload"),
+        # Only real YouTube downloads carry a video ID. A local upload may also
+        # have a credit link (source_url) pointing at YouTube, so don't use that.
+        "source": info.get("source") or ("youtube" if info.get("source_video_id") else "upload"),
         "source_url": info.get("source_url") or "",
         "creator": info.get("creator") or "",
         "title": info.get("title") or "",
@@ -134,6 +139,19 @@ def upload_entry(upload_id: str, video: Path, info: dict) -> dict:
 
 def error(message, status=400):
     return jsonify({"ok": False, "error": message}), status
+
+
+@app.before_request
+def require_json_for_api_writes():
+    """Every state-changing API call must send JSON.
+
+    A cross-site HTML form cannot send Content-Type: application/json, and a
+    cross-site fetch that tries triggers a CORS preflight this app never allows.
+    /api/upload is the one exception: it is a multipart file upload.
+    """
+    if (request.path.startswith("/api/") and request.path != "/api/upload"
+            and request.method in ("POST", "PUT", "PATCH", "DELETE") and not request.is_json):
+        return error("This action needs a JSON request (Content-Type: application/json).", 415)
 
 
 def clean_settings(raw: dict, fmt: str) -> dict:
@@ -243,10 +261,21 @@ def youtube_fetch_start():
 
 
 # ------------------------------------------------------------------ YouTube account (optional)
+def oauth_base_url() -> str:
+    """Fixed app address used for the YouTube redirect URI.
+
+    Google only accepts a redirect URI that exactly matches the one registered in the
+    Google Cloud console, so this must not follow whichever hostname the browser used
+    (localhost vs 127.0.0.1). It always uses the address in config.
+    """
+    host = config.HOST if config.HOST not in ("", "0.0.0.0", "::") else "127.0.0.1"
+    return f"http://{host}:{config.PORT}"
+
+
 @app.route("/api/youtube/status")
 def youtube_status():
     data = youtube_auth.status()
-    data["redirect_uri"] = youtube_auth.default_redirect_uri(request.host_url)
+    data["redirect_uri"] = youtube_auth.default_redirect_uri(oauth_base_url())
     return jsonify({"ok": True, **data})
 
 
@@ -254,7 +283,7 @@ def youtube_status():
 def youtube_start():
     """Send the browser to Google's consent screen (same tab)."""
     try:
-        redirect_uri = youtube_auth.default_redirect_uri(request.host_url)
+        redirect_uri = youtube_auth.default_redirect_uri(oauth_base_url())
         return redirect(youtube_auth.auth_url(redirect_uri))
     except youtube_auth.YouTubeError as exc:
         return redirect(url_for("index", youtube="error", message=str(exc)) + "#youtube")
@@ -506,11 +535,13 @@ def rerank(upload_id):
     fmt = data.get("format") if data.get("format") in ("vertical", "landscape") else "vertical"
     try:
         settings = clean_settings(data.get("settings"), fmt)
-        attr = None
-        if data.get("attribution"):
-            attr = clean_attribution(data["attribution"])
-            save_upload_meta(upload_id, creator=attr["creator"], title=attr["title"],
-                             source_url=attr["source_url"])
+        if not data.get("attribution"):
+            return error("Please add the original creator's name and confirm you have permission to clip it.")
+        attr = clean_attribution(data["attribution"])
+        if not attr["permission"]:
+            return error("Please confirm that you own this video or have permission from the owner to clip it.")
+        save_upload_meta(upload_id, creator=attr["creator"], title=attr["title"],
+                         source_url=attr["source_url"])
         exclude = [[float(a), float(b)] for a, b in (data.get("exclude") or [])][:100]
         result = rank(upload_id, settings, attribution=attr, exclude=exclude,
                       use_ai=settings.get("ai_pick", True))
@@ -690,7 +721,9 @@ def download_zip(upload_id):
     """Download several rendered clips as one ZIP: /api/zip/<id>?files=a.mp4,b.mp4"""
     if not ID_RE.match(upload_id):
         abort(404)
-    names = [n for n in request.args.get("files", "").split(",") if n][:30]
+    names = [n for n in request.args.get("files", "").split(",") if n]
+    if len(names) > 30:
+        return error("Too many clips at once (maximum 30).")
     if not names or not all(CLIP_FILE_RE.match(n) for n in names):
         return error("No valid clips selected.")
     paths = [config.OUTPUT_DIR / upload_id / n for n in names]
@@ -755,6 +788,8 @@ def unexpected(exc):
     """Never show a raw crash page: API calls get a clear JSON message."""
     from werkzeug.exceptions import HTTPException
     if isinstance(exc, HTTPException):
+        if exc.code and request.path.startswith(("/api/", "/media/")):
+            return error(exc.description or "Request rejected.", exc.code)
         return exc
     app.logger.exception("Unexpected error")
     if request.path.startswith(("/api/", "/media/")):

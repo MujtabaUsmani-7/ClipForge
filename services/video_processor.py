@@ -210,6 +210,10 @@ def extract_audio(video_path, wav_path, duration: float, on_progress=None) -> Pa
         proc.wait()
     except Exception:
         proc.kill()
+        try:
+            proc.wait(timeout=5)        # make sure FFmpeg is gone and has released the output file
+        except Exception:
+            pass
         raise
     if proc.returncode != 0 or not wav_path.exists():
         wav_path.unlink(missing_ok=True)
@@ -245,6 +249,10 @@ def run_ffmpeg(args: list, duration: float, on_progress=None, cwd=None):
         proc.wait()
     except Exception:
         proc.kill()
+        try:
+            proc.wait(timeout=5)        # make sure FFmpeg is gone and has released the output file
+        except Exception:
+            pass
         raise
     if proc.returncode != 0:
         detail = " ".join(errors[-3:]) or "unknown error"

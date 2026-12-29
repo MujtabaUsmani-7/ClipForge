@@ -20,7 +20,7 @@ main{max-width:980px;margin:0 auto;padding:0 20px}
 .input-card{max-width:760px;margin:0 auto}
 .step-label{display:block;color:var(--secondary);font-size:.85rem;font-weight:600;margin-bottom:10px;text-transform:uppercase;letter-spacing:.05em}
 .row{display:flex;gap:10px}
-input[type=text],input[type=number],select{width:100%;background:var(--card2);border:1px solid #ffffff15;color:#fff;border-radius:12px;padding:13px 14px;font-size:1rem;outline:none}
+input[type=text],input[type=number],input[type=password],select{width:100%;background:var(--card2);border:1px solid #ffffff15;color:#fff;border-radius:12px;padding:13px 14px;font-size:1rem;outline:none}
 input:focus,select:focus{border-color:var(--primary)}
 .btn{border:0;border-radius:12px;padding:13px 22px;font-size:1rem;font-weight:600;cursor:pointer;color:#fff;background:var(--card2);white-space:nowrap}
 .btn.primary{background:linear-gradient(135deg,var(--primary),#5b3fe0)}
@@ -34,7 +34,7 @@ input:focus,select:focus{border-color:var(--primary)}
 .dropzone span{color:var(--muted)}.dropzone small{color:var(--muted);font-size:.9rem;opacity:1}
 .progress{height:8px;background:var(--card2);border-radius:8px;margin-top:14px;overflow:hidden}
 .progress div{height:100%;width:0;background:linear-gradient(90deg,var(--primary),var(--secondary));transition:width .15s}
-.msg{margin:10px 0 0;font-size:.95rem}.msg.error{color:var(--danger)}.msg.ok,.ok{color:var(--secondary)}
+.msg{margin:10px 0 0;font-size:.95rem}.msg.error{color:var(--danger)}.msg.ok,.ok{color:var(--secondary)}.msg.info{color:#cfd6e4}
 .preview{display:grid;grid-template-columns:200px 1fr;gap:18px;margin-top:20px;padding-top:20px;border-top:1px solid #ffffff10}
 .preview img,.preview video{width:100%;border-radius:12px;background:#000}
 .preview iframe{width:100%;aspect-ratio:16/9;border:0;border-radius:12px;margin-top:10px}
@@ -55,7 +55,8 @@ input:focus,select:focus{border-color:var(--primary)}
 .chip{display:inline-block;background:var(--card2);padding:4px 12px;border-radius:99px;font-size:.82rem;color:var(--secondary)}
 .settings{display:grid;grid-template-columns:1fr 1fr;gap:20px}
 .field label,.field>label{display:block;color:var(--muted);font-size:.88rem;margin-bottom:8px}
-.field.two{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.field.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.field.two>*{min-width:0}
 .seg{display:flex;gap:6px;background:var(--card2);padding:4px;border-radius:12px}
 .seg button{flex:1;border:0;background:transparent;color:var(--muted);padding:9px;border-radius:9px;cursor:pointer;font-size:.95rem}
 .seg button.active{background:var(--primary);color:#fff}
@@ -233,7 +234,7 @@ code{background:var(--card2);padding:2px 6px;border-radius:6px;font-size:.9em}
 .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
 .hero h1{text-wrap:balance}
 .grad{white-space:nowrap}
-#start,#format,#settings,#analyze,#credit,.section{scroll-margin-top:84px}
+#start,#format,#settings,#analyze,#credit,#top,.section,#render-status{scroll-margin-top:84px}
 
 /* step tracker is real navigation */
 .rail li{padding:0}
@@ -272,6 +273,10 @@ code{background:var(--card2);padding:2px 6px;border-radius:6px;font-size:.9em}
 .danger-text{display:grid;gap:2px;flex:1;min-width:220px}
 .danger-text strong{color:#ffb3b3;font-size:.92rem}
 
+@media(max-width:900px){
+  .credit-card .credit-grid{grid-template-columns:1fr 1fr}
+  .credit-card .credit-grid .field:last-child{grid-column:1/-1}
+}
 @media(max-width:760px){
   .credit-card .credit-grid{grid-template-columns:1fr}
   .advanced-grid{grid-template-columns:1fr}
@@ -289,13 +294,14 @@ code{background:var(--card2);padding:2px 6px;border-radius:6px;font-size:.9em}
 .drawer-head h2{margin:0;font-size:1.5rem}
 .drawer-head .step-label{margin-bottom:4px}
 .drawer-intro{margin:8px 0 18px}
-.drawer-body{display:grid;gap:16px}
-.drawer-body .card{margin:0;max-width:none}
+.drawer-body{display:grid;grid-template-columns:minmax(0,1fr);gap:16px}
+.drawer-body .card{margin:0;max-width:none;min-width:0}
 .drawer-body .service-card{margin:0}
 body.drawer-open{overflow:hidden}
 @keyframes drawerIn{from{transform:translateX(26px);opacity:.55}to{transform:none;opacity:1}}
 @keyframes fadeIn{from{opacity:0}to{opacity:1}}
 @media(max-width:760px){.drawer-panel{width:100%;padding:18px}}
+@media(max-width:520px){.drawer-body .field.two{grid-template-columns:1fr}}
 
 /* ---------- manual cut timeline ---------- */
 .cut-field{gap:6px}
@@ -362,3 +368,34 @@ body.job-active .action-bar{display:none}
 .edit-shortcuts{margin:7px 0 2px}
 .edit-shortcuts kbd{font:inherit;font-size:.82em;background:var(--card2);border:1px solid #ffffff2e;border-bottom-width:2px;border-radius:5px;padding:0 4px}
 
+/* ---------- edit dialog: fixed header & footer, scrolling body, sticky preview ---------- */
+#edit-modal{padding:12px}
+#edit-modal .modal-card{max-width:600px;display:flex;flex-direction:column;gap:0;padding:0;overflow:hidden;max-height:94vh}
+#edit-title{flex:none;margin:0;padding:18px 22px 14px;border-bottom:1px solid #ffffff10;font-size:1.15rem}
+#edit-modal .modal-body{--pad:22px;flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain;display:grid;gap:14px;align-content:start;padding:16px var(--pad)}
+#edit-modal .modal-actions{flex:none;margin:0;padding:12px 22px 16px;border-top:1px solid #ffffff10;background:var(--card)}
+#edit-error{flex:none;margin:0;padding:8px 22px 0}
+#edit-crop-group{min-width:0}
+#edit-stage{top:-16px;margin:0 calc(-1 * var(--pad));border-radius:0;background:#000;box-shadow:0 10px 24px #000a}
+@media(max-width:600px){
+  #edit-modal .modal-body{--pad:14px;padding-top:12px}
+  #edit-title{padding:14px 16px 10px}
+  #edit-modal .modal-actions{padding:10px 16px 12px}
+  #edit-error{padding:6px 16px 0}
+  #edit-stage{top:-12px}
+}
+
+
+/* ---------- second pass: keyboard crop focus, dialog focus, touch targets ---------- */
+.modal-card:focus{outline:none}
+#edit-stage:focus-visible{outline:none;box-shadow:inset 0 0 0 3px var(--secondary),0 10px 24px #000a}
+.crop-stage{cursor:crosshair}
+@media(max-width:520px){
+  .btn.small{min-height:40px;padding:8px 13px}
+  .clip-actions{gap:8px 6px}
+  .key-chip button{min-height:36px;min-width:34px;padding:6px 10px}
+  .cut-handle{width:26px;height:42px;margin-left:-13px}
+  .row-actions{gap:8px}
+  .row-actions .btn.small{flex:1 1 auto}
+  .zoomrow span{min-width:52px}
+}

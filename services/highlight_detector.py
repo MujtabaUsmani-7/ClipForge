@@ -81,9 +81,10 @@ def _suggest_title(text, limit=70):
     match = re.search(r"[.!?…。？！؟]", text)
     if match and match.start() + 1 <= limit:
         text = text[:match.start() + 1]
+    elif len(text) > limit:
+        cut = text[:limit].rsplit(" ", 1)[0].rstrip(" ,;:-–—")
+        text = (cut or text[:limit].rstrip()) + "…"
     text = text.strip().strip('"“”')
-    if len(text) > limit:
-        text = text[:limit].rsplit(" ", 1)[0].rstrip(" ,;:-–—")
     return text
 
 

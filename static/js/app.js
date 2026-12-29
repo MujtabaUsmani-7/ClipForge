@@ -9,7 +9,7 @@
   };
   const FORMAT_LABEL = { vertical: "Short Video (9:16)", landscape: "Landscape Video (16:9)" };
   const MORE_COUNT = 5;
-  const MAX_TOTAL_CLIPS = 50;
+  const MAX_TOTAL_CLIPS = 30;   // same limit as the server (one render / ZIP request and total suggestions)
 
   const state = {
     source: null, youtubeLink: null, upload: null, format: null,
@@ -21,7 +21,7 @@
     clips: [], shown: [], sets: { vertical: null, landscape: null }, selected: new Set(),
     previewEnd: null, rendering: false, editing: null, edit: {},
     edited: { creator: false, title: false, url: false },   // true once the user types in that box
-    ai: null, youtube: null, publishing: null,
+    ai: null, youtube: null, publishing: null, publishBusy: false,
   };
 
   /* ---------- helpers ---------- */
@@ -49,6 +49,34 @@
   }
   function saveSettings() {
     try { localStorage.setItem("clipforge_settings", JSON.stringify(state.settings)); } catch (e) {}
+  }
+
+  /* ---------- shared modal focus handling (Edit + Publish windows) ---------- */
+  let modalReturnFocus = null;
+  function openModal(modal, focusEl) {
+    if (modal.hidden) modalReturnFocus = document.activeElement;
+    modal.hidden = false;
+    const target = focusEl || modal.querySelector(".modal-card");
+    if (target) {
+      if (!target.hasAttribute("tabindex")) target.setAttribute("tabindex", "-1");
+      target.focus({ preventScroll: true });
+    }
+  }
+  function restoreModalFocus() {
+    const el = modalReturnFocus; modalReturnFocus = null;
+    if (el && typeof el.focus === "function" && document.contains(el)) el.focus({ preventScroll: true });
+  }
+  function modalFocusables(modal) {
+    return [...modal.querySelectorAll(
+      'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])'
+    )].filter(el => el.offsetParent !== null);
+  }
+  function trapModalFocus(modal, e) {
+    const items = modalFocusables(modal);
+    if (!items.length) { e.preventDefault(); return; }
+    const first = items[0], last = items[items.length - 1], active = document.activeElement;
+    if (e.shiftKey && (active === first || !modal.contains(active))) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && (active === last || !modal.contains(active))) { e.preventDefault(); first.focus(); }
   }
 
   /* ---------- optional settings drawer ---------- */
@@ -114,6 +142,14 @@
   function attribution() {
     return { creator: $("attr-creator").value.trim(), title: $("attr-title").value.trim(),
              source_url: $("attr-url").value.trim(), permission: $("attr-permission").checked };
+  }
+  // Credit details and the permission tick belong to one video only. A new video must
+  // never inherit the previous video's creator or a checked permission box.
+  function resetAttribution() {
+    state.edited = { creator: false, title: false, url: false };
+    $("attr-creator").value = ""; $("attr-title").value = ""; $("attr-url").value = "";
+    $("attr-permission").checked = false;
+    refreshDescription();
   }
   let descTimer = null;
   function refreshDescription() {
@@ -259,7 +295,10 @@
       ytMsg("Connect your YouTube channel first, then publish the clip.", true);
       return;
     }
-    state.publishing = idx;
+    // Track the upload by video + clip rank + file, never by the mutable array index alone.
+    state.publishing = { idx, uploadId: state.upload && state.upload.upload_id, rank: c.rank,
+                         filename: c.rendered.filename, title: c.title || "" };
+    state.publishBusy = false;
     const sourceTitle = attribution().title || (state.youtubeLink && state.youtubeLink.title) || "";
     const baseTitle = c.title || (c.hook ? c.hook : `Clip ${c.rank}${sourceTitle ? " – " + sourceTitle : ""}`);
     $("yt-publish-clip").textContent = `Clip ${c.rank} · ${Math.round(c.end - c.start)}s · ${c.rendered.filename}`;
@@ -271,11 +310,30 @@
     $("yt-publish-result").hidden = true; $("yt-publish-link").textContent = "";
     showError($("yt-publish-msg"), "");
     const go = $("yt-publish-go"); go.disabled = false; go.textContent = "Upload to YouTube";
-    $("yt-publish-modal").hidden = false;
+    openModal($("yt-publish-modal"), $("yt-publish-title-input"));
+  }
+  // Where is the clip being published right now? (matched by video, rank and rendered file)
+  function findPublishedClip(target) {
+    if (!target || !state.upload || state.upload.upload_id !== target.uploadId || !target.filename) return -1;
+    let i = state.clips.findIndex(c => c.rank === target.rank && c.rendered && c.rendered.filename === target.filename);
+    if (i < 0) i = state.clips.findIndex(c => c.rendered && c.rendered.filename === target.filename);
+    return i;
+  }
+  function closePublish() {
+    const modal = $("yt-publish-modal");
+    if (modal.hidden) return;
+    if (state.publishBusy) {
+      showError($("yt-publish-msg"), "Upload in progress. Keep this window open until it finishes.");
+      return;
+    }
+    modal.hidden = true; state.publishing = null;
+    restoreModalFocus();
   }
   async function publishToYouTube() {
-    const idx = state.publishing, c = state.clips[idx];
-    if (!c || !c.rendered) return;
+    const target = state.publishing;
+    if (!target || state.publishBusy) return;
+    const idx = findPublishedClip(target), c = idx >= 0 ? state.clips[idx] : null;
+    if (!c || !c.rendered) { showError($("yt-publish-msg"), "That rendered clip is no longer available. Close this window and render it again."); return; }
     const title = $("yt-publish-title-input").value.trim();
     const description = $("yt-publish-desc-input").value.trim();
     const creator = attribution().creator;
@@ -290,36 +348,43 @@
       return;
     }
     const go = $("yt-publish-go"); go.disabled = true; go.textContent = "Uploading…";
+    state.publishBusy = true;
     showError($("yt-publish-msg"), ""); $("yt-publish-progress").hidden = false; setBar($("yt-publish-bar"), 0);
     try {
       const res = await fetch("/api/youtube/upload", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ upload_id: state.upload.upload_id, filename: c.rendered.filename,
+        body: JSON.stringify({ upload_id: target.uploadId, filename: target.filename,
           title, description, creator, privacy: $("yt-publish-privacy").value,
           made_for_kids: $("yt-publish-kids").checked }) });
       const d = await res.json();
       if (!d.ok) throw new Error(d.error);
-      pollPublish(d.job_id, idx);
+      trackJob(d.job_id);
+      pollPublish(d.job_id, target);
     } catch (err) {
+      state.publishBusy = false;
       showError($("yt-publish-msg"), err.message);
       go.disabled = false; go.textContent = "Upload to YouTube";
     }
   }
-  function pollPublish(jobId, idx) {
+  function pollPublish(jobId, target) {
+    let fails = 0;
     const tick = async () => {
       try {
         const d = await (await fetch("/api/jobs/" + jobId)).json();
         if (!d.ok) throw new Error(d.error);
+        fails = 0;
         const job = d.job;
         setBar($("yt-publish-bar"), job.available_progress);
         $("yt-publish-msg").className = "msg";
         showError($("yt-publish-msg"), job.message || "");
         if (["completed", "failed", "cancelled"].includes(job.status)) {
+          untrackJob(jobId);
+          state.publishBusy = false;
           const go = $("yt-publish-go"); go.disabled = false; go.textContent = "Upload to YouTube";
           if (job.status === "completed" && job.result.youtube) {
             const info = job.result.youtube;
-            state.clips[idx].youtube = info;
-            refreshCard(idx);
+            const i = findPublishedClip(target);
+            if (i >= 0) { state.clips[i].youtube = info; saveActiveSet(); refreshCard(i); }
             $("yt-publish-result").hidden = false;
             const a = $("yt-publish-link"); a.href = info.url; a.textContent = "Open on YouTube: " + info.url;
             showError($("yt-publish-msg"), "");
@@ -329,7 +394,19 @@
           }
           return;
         }
-      } catch (err) { showError($("yt-publish-msg"), "Lost contact with the server: " + err.message); return; }
+      } catch (err) {
+        // A single dropped poll must not leave the window stuck on "Uploading…": retry with backoff first.
+        fails += 1;
+        if (fails <= 4) {
+          showError($("yt-publish-msg"), `Reconnecting to check the upload… (attempt ${fails + 1})`);
+          setTimeout(tick, 1000 * Math.pow(2, fails - 1));
+          return;
+        }
+        state.publishBusy = false;
+        const go = $("yt-publish-go"); go.disabled = false; go.textContent = "Upload to YouTube";
+        showError($("yt-publish-msg"), "Lost contact with the server. The upload may still finish on YouTube — check YouTube Studio before trying again.");
+        return;
+      }
       setTimeout(tick, 800);
     };
     tick();
@@ -472,7 +549,20 @@
       const data = await res.json();
       if (!data.ok) throw new Error(data.error || "Invalid link.");
       const v = data.video;
-      if (v.video_id !== previousId) state.edited = { creator: false, title: false, url: false };
+      if (v.video_id !== previousId) {
+        // A different video needs its own credit details and a fresh permission tick.
+        state.edited = { creator: false, title: false, url: false };
+        $("attr-permission").checked = false;
+      }
+      // Only one source is active at a time: a pasted link replaces an uploaded file.
+      if (state.upload) {
+        state.upload = null;
+        clearClipState();
+        hideFilePreview();
+        showError($("upload-msg"), "");
+        try { localStorage.removeItem("clipforge_last_upload"); } catch (e) {}
+        updateSavedAnalysisUI(); refreshRecentActive();
+      }
       state.youtubeLink = v; state.source = { type: "youtube", id: v.video_id };
       $("yt-thumb").src = v.thumbnail;
       $("yt-title").textContent = v.title || "YouTube video (" + v.video_id + ")";
@@ -490,17 +580,37 @@
   }
 
   /* ---------- upload ---------- */
-  function showUploadInfo(up) {
+  // Drop everything that belongs to the previous video's clips and previews.
+  function clearClipState() {
+    state.sets = { vertical: null, landscape: null };
+    state.clips = []; state.shown = []; state.selected = new Set();
+    $("results-section").hidden = true;
+    $("render-status").hidden = true;
+    msg("");
+    showError($("saved-clips-msg"), "");
+  }
+  function hideFilePreview() {
+    const vid = $("file-video");
+    $("file-preview").hidden = true;
+    vid.pause(); vid.removeAttribute("src"); vid.load();
+  }
+  function hideYoutubePreview() {
+    state.youtubeLink = null; state.source = null;
+    $("yt-preview").hidden = true;
+    $("yt-embed").src = "about:blank";
+    $("yt-note").hidden = true;
+  }
+
+  function showUploadInfo(up, opts) {
     const v = up.video || {};
     const changed = !state.upload || state.upload.upload_id !== up.upload_id;
+    const keepAttr = !!(opts && opts.keepAttribution);   // a YouTube download keeps the credit just confirmed
     state.upload = up;
     try { localStorage.setItem("clipforge_last_upload", up.upload_id); } catch (e) {}
     if (changed) {
-      state.sets = { vertical: null, landscape: null };
-      state.clips = []; state.shown = []; state.selected = new Set();
-      $("results-section").hidden = true;
-      msg("");
-      showError($("saved-clips-msg"), "");
+      clearClipState();
+      hideYoutubePreview();
+      if (!keepAttr) resetAttribution();
     }
     $("file-video").src = up.preview_url;
     $("file-name").textContent = up.original_name || "Video";
@@ -574,6 +684,7 @@
     $("attr-creator").value = up.creator || "";
     $("attr-title").value = up.title || (up.source === "youtube" ? (up.original_name || "") : "");
     $("attr-url").value = up.source_url || "";
+    $("attr-permission").checked = false;      // permission is never remembered for another video
     refreshDescription();
   }
 
@@ -582,8 +693,9 @@
       showError($("upload-msg"), "Wait for the current job to finish before switching video."); return;
     }
     if (state.upload && state.upload.upload_id === up.upload_id) { refreshRecentActive(); return; }
-    applyRecentAttribution(up);
-    showUploadInfo(up);
+    showUploadInfo(up);                       // clears the previous video's clips, link and credit
+    applyRecentAttribution(up);               // then fills in this video's saved credit (permission stays unticked)
+    hydrateSavedSet(up.upload_id);
     $("upload-msg").className = "msg ok";
     showError($("upload-msg"), `Selected “${up.original_name || "video"}” from this computer.`);
     updateSavedAnalysisUI();
@@ -605,8 +717,9 @@
         try { last = localStorage.getItem("clipforge_last_upload"); } catch (e) {}
         const up = (last && items.find((x) => x.upload_id === last)) || items[0];
         if (up) {
-          applyRecentAttribution(up);
           showUploadInfo(up);
+          applyRecentAttribution(up);
+          hydrateSavedSet(up.upload_id);
           updateSavedAnalysisUI();
         }
       }
@@ -781,8 +894,9 @@
         if (!data.ok) throw new Error(data.error);
         renderJob(data.job, ids);
         if (onTick) onTick(data.job);
-        if (["completed", "failed", "cancelled"].includes(data.job.status)) { onDone(data.job); return; }
+        if (["completed", "failed", "cancelled"].includes(data.job.status)) { untrackJob(jobId); onDone(data.job); return; }
       } catch (err) {
+        // Keep the job tracked: the active-job watcher will pick up its result once the server answers again.
         showError($(ids.err), "Lost contact with the server: " + err.message); onDone(null); return;
       }
       state.jobTimer = setTimeout(tick, 800);
@@ -798,7 +912,7 @@
   function hideCancel(btnId) { $(btnId).hidden = true; }
   async function cancelJob(btnId) {
     const b = $(btnId); b.disabled = true; b.textContent = "Cancelling…";
-    try { await fetch(`/api/jobs/${b.dataset.job}/cancel`, { method: "POST" }); } catch (e) { /* polling will show the result */ }
+    try { await fetch(`/api/jobs/${b.dataset.job}/cancel`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }); } catch (e) { /* polling will show the result */ }
     refreshActiveJobs();
   }
 
@@ -822,11 +936,11 @@
     activeJobId = primary.id;
     const label = KIND_LABEL[primary.kind] || "Job";
     $("active-job-title").textContent = items.length > 1 ? `${items.length} jobs active · ${label}` : label;
-    const text = primary.message || "Working…";
+    const text = primary.message === "Waiting to start..." ? "Starting…" : (primary.message || "Working…");
     if ($("active-job-msg").textContent !== text) $("active-job-msg").textContent = text;
     const pct = Math.round((primary.available_progress || 0) * 100);
     $("active-job-pct").textContent = primary.status === "queued"
-      ? "Waiting"
+      ? ""
       : primary.eta_seconds ? `${pct}% · ~${fmtTime(primary.eta_seconds)}` : pct + "%";
     const cancel = $("active-job-cancel"), busy = primary.id === cancellingJobId;
     cancel.hidden = primary.cancellable === false;
@@ -853,6 +967,45 @@
     }
     renderActiveJob(items);
     scheduleActiveRefresh(items.length ? 1500 : 8000);
+    // Pick up jobs this browser started (even before a reload) that have just finished.
+    const activeIds = new Set(items.map(j => j.id));
+    const pending = trackedJobs.filter(id => !activeIds.has(id));
+    for (const id of pending) {
+      try {
+        const res = await fetch("/api/jobs/" + id);
+        const d = await res.json();
+        if (!d.ok) { untrackJob(id); continue; }        // forgotten by the server: nothing to recover
+        if (!["completed", "failed", "cancelled"].includes(d.job.status)) continue;   // still queued/running
+        untrackJob(id);
+        handleBackgroundFinished(d.job);
+      } catch (e) { /* offline for a moment: try again on the next refresh */ }
+    }
+  }
+
+  // A job that finished while this page was reloaded (or was not being polled) delivers its result here.
+  async function handleBackgroundFinished(job) {
+    if (!job) return;
+    const result = job.result || {};
+    if (job.kind === "download" && result.upload) {
+      showUploadInfo(result.upload, { keepAttribution: true });
+      loadRecentVideos();
+      if (job.status === "completed" && Array.isArray(result.candidates)) renderResults(result);
+      return;
+    }
+    if (job.kind === "analysis") {
+      if (job.status === "completed" && state.upload && state.upload.upload_id === job.upload_id
+          && Array.isArray(result.candidates) && $("results-section").hidden) {
+        renderResults(result);
+      }
+      loadRecentVideos();
+      return;
+    }
+    if (job.kind === "render") {
+      const rendered = result.rendered || [];
+      if (!applyRenderedResults(job.upload_id, rendered)) pendingRenders[job.upload_id] = rendered;
+      loadRecentVideos();                          // refresh the "N rendered" badges
+      if (job.status === "failed") showError($("render-error"), job.error || "The render did not finish.");
+    }
   }
 
   async function cancelActiveJob() {
@@ -861,7 +1014,7 @@
     const btn = $("active-job-cancel");
     btn.disabled = true; btn.textContent = "Cancelling…";
     try {
-      const res = await fetch(`/api/jobs/${activeJobId}/cancel`, { method: "POST" });
+      const res = await fetch(`/api/jobs/${activeJobId}/cancel`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
       const data = await res.json();
       if (!data.ok) cancellingJobId = null;       // already finished; the next check hides the card
     } catch (e) { cancellingJobId = null; }
@@ -887,7 +1040,7 @@
                                settings: apiSettings(), attribution: attribution() }) });
       const data = await res.json();
       if (!data.ok) throw new Error(data.error);
-      clearTimeout(state.jobTimer); showCancel("cancel-job-btn", data.job_id);
+      clearTimeout(state.jobTimer); showCancel("cancel-job-btn", data.job_id); trackJob(data.job_id);
       pollJob(data.job_id, JOB_IDS, null, (job) => {
         finishJob();
         if (job && job.status === "completed") renderResults(job.result);
@@ -929,10 +1082,10 @@
                                settings: apiSettings(), attribution: a }) });
       const data = await res.json();
       if (!data.ok) throw new Error(data.error);
-      clearTimeout(state.jobTimer); showCancel("cancel-job-btn", data.job_id);
+      clearTimeout(state.jobTimer); showCancel("cancel-job-btn", data.job_id); trackJob(data.job_id);
       pollJob(data.job_id, JOB_IDS, null, (job) => {
         finishJob();
-        if (job && job.result && job.result.upload) { showUploadInfo(job.result.upload); loadRecentVideos(); }
+        if (job && job.result && job.result.upload) { showUploadInfo(job.result.upload, { keepAttribution: true }); loadRecentVideos(); }
         if (job && job.status === "completed") renderResults(job.result);
         else if (job && job.status === "failed") showError($("yt-fetch-msg"), job.error || "The download did not finish.");
         else if (job && job.status === "cancelled") showError($("yt-fetch-msg"), "Download cancelled. Nothing was added.");
@@ -946,7 +1099,7 @@
   function el(tag, cls, text) {
     const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e;
   }
-  function msg(text, isError) { const m = $("results-msg"); m.className = "msg" + (isError ? " error" : ""); showError(m, text); }
+  function msg(text, kind) { const m = $("results-msg"); m.className = "msg" + (kind === true || kind === "error" ? " error" : kind ? " " + kind : ""); showError(m, text); }
 
   function cameraForRender(c) {
     const cam = c.camera || {};
@@ -966,7 +1119,8 @@
       const n = (cam.keyframes || []).length;
       parts.push(n > 1 ? `manual pan (${n} keyframes)` : "manual crop");
     } else {
-      parts.push(cam.mode === "fixed" || cam.cx != null ? "fixed position" : "following the speaker");
+      parts.push(cam.mode === "fixed" || cam.cx != null ? "fixed position"
+        : cam.cy != null ? "speaker tracking with a fixed height" : "following the speaker");
     }
     return "Your crop: " + parts.join(", ");
   }
@@ -1084,8 +1238,19 @@
     render.disabled = state.rendering || state.generating; render.addEventListener("click", () => startRender([idx]));
     const copy = el("button", "btn small", "Copy description");
     copy.addEventListener("click", async () => {
-      try { await navigator.clipboard.writeText(c.description); copy.textContent = "Copied ✓"; }
-      catch (e) { copy.textContent = "Copy failed"; }
+      let ok = false;
+      try { await navigator.clipboard.writeText(c.description); ok = true; }
+      catch (e) {
+        // Older browsers / stricter permissions: fall back to the classic hidden-textarea copy.
+        try {
+          const ta = document.createElement("textarea");
+          ta.value = c.description; ta.setAttribute("readonly", "");
+          ta.style.position = "fixed"; ta.style.top = "-1000px"; ta.style.opacity = "0";
+          document.body.append(ta); ta.select();
+          ok = document.execCommand("copy"); ta.remove();
+        } catch (e2) { ok = false; }
+      }
+      copy.textContent = ok ? "Copied ✓" : "Copy failed";
       setTimeout(() => (copy.textContent = "Copy description"), 1500);
     });
     if (!c.description) copy.disabled = true;
@@ -1140,6 +1305,77 @@
   function saveActiveSet() {
     if (!state.format) return;
     state.sets[state.format] = { clips: state.clips, shown: state.shown };
+    persistSets();
+  }
+
+  /* ---------- remember clip sets in this browser so a reload does not lose them ---------- */
+  const SETS_PREFIX = "clipforge_sets_";
+  const pendingRenders = {};                      // upload_id -> rendered[] from a job finished after a reload
+  let trackedJobs = [];
+  try { trackedJobs = JSON.parse(localStorage.getItem("clipforge_jobs") || "[]"); } catch (e) { trackedJobs = []; }
+  if (!Array.isArray(trackedJobs)) trackedJobs = [];
+  trackedJobs = trackedJobs.filter(id => typeof id === "string" && /^[0-9a-f]{32}$/.test(id));
+  function saveTrackedJobs() { try { localStorage.setItem("clipforge_jobs", JSON.stringify(trackedJobs.slice(-6))); } catch (e) {} }
+  function trackJob(id) { if (id && !trackedJobs.includes(id)) { trackedJobs.push(id); saveTrackedJobs(); } }
+  function untrackJob(id) { const n = trackedJobs.length; trackedJobs = trackedJobs.filter(x => x !== id); if (trackedJobs.length !== n) saveTrackedJobs(); }
+
+  function persistSets() {
+    if (!state.upload || !state.upload.upload_id) return;
+    try {
+      const txt = JSON.stringify({ format: state.format, sets: state.sets });
+      if (txt.length <= 1800000) localStorage.setItem(SETS_PREFIX + state.upload.upload_id, txt);
+    } catch (e) { /* storage full or unavailable: clips still work for this visit */ }
+  }
+
+  // Attach finished render results to the matching clip (by rank) for the right upload.
+  function applyRenderedResults(uploadId, rendered) {
+    if (!state.upload || state.upload.upload_id !== uploadId || !state.clips.length) return false;
+    let touched = false;
+    (rendered || []).forEach(r => {
+      const i = state.clips.findIndex(c => c.rank === r.index);
+      if (i >= 0 && (!state.clips[i].rendered || state.clips[i].rendered.filename !== r.filename)) {
+        state.clips[i].rendered = r; state.clips[i].youtube = null; touched = true;
+      }
+    });
+    if (touched) { saveActiveSet(); drawAll(); }
+    return true;
+  }
+
+  function hydrateSavedSet(uploadId) {
+    if (!uploadId || state.clips.length) return;
+    let data = null;
+    try { data = JSON.parse(localStorage.getItem(SETS_PREFIX + uploadId) || "null"); } catch (e) {}
+    if (!data || !data.sets) return;
+    const sets = { vertical: null, landscape: null };
+    ["vertical", "landscape"].forEach(f => {
+      const s = data.sets[f];
+      if (s && Array.isArray(s.clips) && s.clips.length) {
+        s.clips.forEach(c => { if (!c.camera) c.camera = { mode: null, zoom: 1, cx: null, cy: null, keyframes: null }; });
+        sets[f] = { clips: s.clips, shown: Array.isArray(s.shown) ? s.shown : [] };
+      }
+    });
+    if (!sets.vertical && !sets.landscape) return;
+    state.sets = sets;
+    state.format = (data.format && sets[data.format]) ? data.format : (sets.vertical ? "vertical" : "landscape");
+    document.querySelectorAll(".format").forEach(c => c.classList.toggle("selected", c.dataset.format === state.format));
+    renderSettings();                              // updates layout fields for the restored format
+    const set = state.sets[state.format];
+    state.clips = set.clips; state.shown = set.shown || []; state.selected = new Set();
+    $("results-section").hidden = false; $("render-status").hidden = true;
+    drawAll(); prepareSourcePreview(); updateResultFormatUI(); updateSavedAnalysisUI();
+    msg("Restored your clips from this browser. Tick the permission checkbox below before rendering, regenerating or getting more clips.", "info");
+    if (pendingRenders[uploadId]) { applyRenderedResults(uploadId, pendingRenders[uploadId]); delete pendingRenders[uploadId]; }
+    // A render file may have been removed on disk since the last visit.
+    const withFiles = state.clips.filter(c => c.rendered && c.rendered.url);
+    if (withFiles.length) {
+      Promise.all(withFiles.map(c => fetch(c.rendered.url, { method: "HEAD" }).then(r => r.ok).catch(() => false)))
+        .then(oks => {
+          if (!state.upload || state.upload.upload_id !== uploadId) return;
+          let lost = false;
+          oks.forEach((ok, i) => { if (!ok) { withFiles[i].rendered = null; withFiles[i].youtube = null; lost = true; } });
+          if (lost) { saveActiveSet(); drawAll(); }
+        });
+    }
   }
 
   function updateResultFormatUI() {
@@ -1188,7 +1424,7 @@
       notes.push(`${filtered.dropped} saved clip${filtered.dropped === 1 ? "" : "s"} fell outside the current ` +
                  `${state.settings.min}–${state.settings.max}s range and ${filtered.dropped === 1 ? "was" : "were"} hidden.`);
     }
-    msg(notes.join(" "), true);
+    msg(notes.join(" "), "info");
     updateRail();
     updateResultFormatUI();
     saveActiveSet();
@@ -1225,7 +1461,7 @@
       }
       showCandidateSet(data);
       const extra = [].concat(data.notes || [], data.warnings || []).join(" ");
-      msg(`Created ${label} clips from the same downloaded video. Your ${target === "vertical" ? "long" : "short"} clips are kept — switch back at any time.${extra ? " " + extra : ""}`);
+      msg(`Created ${label} clips from the same downloaded video. Your ${target === "vertical" ? "long" : "short"} clips are kept — switch back at any time.${extra ? " " + extra : ""}`, "ok");
     } catch (err) {
       msg(err.message, true);
     } finally {
@@ -1329,7 +1565,7 @@
         state.shown = state.shown.concat(data.candidates.map(c => [c.start, c.end]));
         setClips(data.candidates);
         saveActiveSet();
-        if (data.notes.length) msg(data.notes.join(" "), true);
+        if (data.notes.length) msg(data.notes.join(" "), "info");
       }
     } catch (err) { msg(err.message, true); }
     finally { btn.disabled = false; btn.textContent = "Regenerate suggestions"; updateBulk(); }
@@ -1338,6 +1574,16 @@
   /* ---------- rendering ---------- */
   function startRender(indices) {
     if (!indices.length) { msg("Tick the clips you want to render first.", true); return; }
+    // Renders are always tied to the creator credit and a fresh permission tick (also required after a reload).
+    const a = attribution();
+    if (!a.creator) {
+      msg("Add the original creator's name in Step 1 before rendering. Every rendered clip carries that credit.", true);
+      $("attr-creator").scrollIntoView({ behavior: "smooth", block: "center" }); $("attr-creator").focus({ preventScroll: true }); return;
+    }
+    if (!a.permission) {
+      msg("Tick the permission checkbox in Step 1 to confirm you own this video or have permission to clip it, then render again.", true);
+      $("attr-permission").scrollIntoView({ behavior: "smooth", block: "center" }); $("attr-permission").focus({ preventScroll: true }); return;
+    }
     msg("");
     state.rendering = true; renderSummary(); drawAll();
     $("render-status").hidden = false; showError($("render-error"), "");
@@ -1354,23 +1600,24 @@
           state.clips[i].rendered = r; state.clips[i].youtube = null; refreshCard(i);
         }
       }); updateBulk();
+      if (state.upload && state.clips.some(c => c.rendered)) saveActiveSet();
     };
     fetch("/api/render", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ upload_id: state.upload.upload_id, format: state.format, settings: apiSettings(),
                              attribution: attribution(), clips }) })
       .then(r => r.json()).then(data => {
         if (!data.ok) throw new Error(data.error);
-        clearTimeout(state.jobTimer); showCancel("cancel-render-btn", data.job_id);
+        clearTimeout(state.jobTimer); showCancel("cancel-render-btn", data.job_id); trackJob(data.job_id);
         pollJob(data.job_id, RENDER_IDS, apply, (job) => {
           if (job) { apply(job); const w = (job.result.warnings || []).join(" "); if (w) msg(w, true); }
-          done();
+          done(); loadRecentVideos();          // keep the "N rendered" badges in the recent list current
         });
       }).catch(err => { showError($("render-error"), err.message); done(); });
   }
 
   /* ---------- edit window ---------- */
-  const E = { idx: null, cam: null, plan: null, dragStart: 0, dragging: false, timer: null, keyTime: 0,
-              win: null, playAbs: 0, cutDrag: null, resizing: false, frameTimer: null, pad: null };
+  const E = { idx: null, cam: null, plan: null, dragStart: 0, dragStartY: 0, dragging: false, timer: null, keyTime: 0,
+              win: null, playAbs: 0, cutDrag: null, resizing: false, frameTimer: null, pad: null, frameReq: 0 };
   const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
   function videoDuration() {
@@ -1479,6 +1726,7 @@
     else e = clamp(t, s + 3, dragging ? w.we : dur);
     $("edit-start").value = s.toFixed(1);
     $("edit-end").value = e.toFixed(1);
+    showError($("edit-error"), "");
     E.plan = null;
     E.playAbs = clamp(E.playAbs, s, e);
     syncPlayhead();
@@ -1627,6 +1875,19 @@
     const t = clamp(isFinite(E.playAbs) ? E.playAbs : 0, 0, Math.max(0, dur - 0.05));
     $("edit-frame").src = `/api/frame/${state.upload.upload_id}?t=${t.toFixed(1)}`;
   }
+  function updateCropHelp() {
+    const padding = state.format === "vertical" && !state.settings.reframe && E.cam.mode !== "stack"
+      && !(E.cam.zoom > 1.001) && E.cam.cx == null && E.cam.cy == null
+      && !(E.cam.keyframes && E.cam.keyframes.length);
+    const bg = (E.pad || state.settings.padStyle) === "black" ? "black" : "blurred";
+    $("edit-crop-help").textContent = E.cam.mode === "stack"
+      ? "Stacked view: both speakers, one above the other — nothing is cropped out."
+      : E.cam.mode === "manual"
+      ? "Manual camera: move the playhead, then drag the box. Each position is saved as a keyframe and ClipForge pans smoothly between them."
+      : padding
+        ? `The whole picture is fitted on a ${bg} background. Move the box or drag a corner to cut out a part instead.`
+        : "Drag the box to move the crop; drag a corner to resize it. Zoom in to cut off captions or text that are already burned into your video.";
+  }
   function setMode(m) {
     E.cam.mode = m; $("edit-camera").value = m;
     if (m === "fixed" && E.cam.cx == null) E.cam.cx = boxCenter().cx;
@@ -1641,28 +1902,49 @@
         E.cam.cx = p.cx; E.cam.cy = p.cy;
       }
       setKeyTime(E.keyTime, true);
+      $("edit-note").textContent = "Using your manual camera path.";
+    } else if (m === "track") {
+      E.cam.cx = null; E.cam.cy = null;
+      $("edit-note").textContent = "Looking for the speaker…";
+    } else if (m === "stack") {
+      E.cam.cx = null; E.cam.cy = null;
+      $("edit-note").textContent = "Stacked view: one speaker above the other, so the camera never moves.";
+    } else if (m === "fixed") {
+      $("edit-note").textContent = "Fixed crop: the frame stays where you put it.";
     }
-    if (m === "track" || m === "stack") E.cam.cx = null;
+    updateCropHelp();
     drawBox();
+    drawCut();                      // keyframe ticks only belong to manual mode
   }
   async function runFraming() {
-    if (E.cam && E.cam.mode === "manual") { $("edit-note").textContent = "Using your manual camera path."; return; }
+    if (!E.cam || E.idx == null) return;
+    if (E.cam.mode === "manual") { $("edit-note").textContent = "Using your manual camera path."; return; }
     const s = Number($("edit-start").value), e = Number($("edit-end").value);
     if (!(e > s)) return;
+    // Only the newest request may update the dialog: an older reply must never overwrite a
+    // clip, cut or camera mode the user has changed since.
+    const token = ++E.frameReq, uploadId = state.upload.upload_id, fmt = state.format;
     $("edit-note").textContent = "Looking for the speaker…";
     try {
       const res = await fetch("/api/framing", { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ upload_id: state.upload.upload_id, start: s, end: e, format: state.format, zoom: E.cam.zoom,
+        body: JSON.stringify({ upload_id: uploadId, start: s, end: e, format: fmt, zoom: E.cam.zoom,
                                mode: E.cam.mode, panStyle: state.settings.panStyle || "natural" }) });
       const d = await res.json(); if (!d.ok) throw new Error(d.error);
+      if (token !== E.frameReq || E.idx == null || E.cam.mode === "manual") return;
+      const sNow = Number($("edit-start").value), eNow = Number($("edit-end").value);
+      if (Math.abs(sNow - s) > 0.05 || Math.abs(eNow - e) > 0.05 || state.format !== fmt) return;
       if (E.cam.mode === "track" && E.cam.zoom <= 1.001 && d.zoom > 1.001) {
         E.cam.zoom = d.zoom; $("edit-zoom").value = Math.round(d.zoom * 100);
       }
       E.plan = d; $("edit-note").textContent = d.note; drawBox();
-    } catch (err) { $("edit-note").textContent = ""; showError($("edit-error"), err.message); }
+    } catch (err) {
+      if (token !== E.frameReq || E.idx == null) return;
+      $("edit-note").textContent = ""; showError($("edit-error"), err.message);
+    }
   }
   function scheduleFraming() {
     clearTimeout(E.timer);
+    E.frameReq += 1;                    // invalidate any reply still on its way for the old timings
     if (E.cam.mode === "manual") return;
     if (E.cam.mode === "track" || E.cam.cx == null) E.timer = setTimeout(runFraming, 700);
   }
@@ -1696,7 +1978,8 @@
 
   function openEdit(idx) {
     const c = state.clips[idx], dur = state.upload.video.duration;
-    E.idx = idx; E.plan = c.framing ? { cx: c.framing.cx, cy: c.framing.cy, note: c.framing.note, path_preview: c.framing.path_preview } : null;
+    E.idx = idx; E.frameReq += 1;          // any framing request still in flight belongs to an older clip
+    E.plan = c.framing ? { cx: c.framing.cx, cy: c.framing.cy, note: c.framing.note, path_preview: c.framing.path_preview } : null;
     const cam = c.camera || {};
     const keys = Array.isArray(cam.keyframes)
       ? cam.keyframes.map(k => {
@@ -1724,15 +2007,7 @@
     $("edit-key-time-val").textContent = `0.0s / ${(c.end - c.start).toFixed(1)}s`;
     showError($("edit-error"), "");
     $("edit-note").textContent = E.plan ? (E.plan.note || "") : "";
-    const padding = state.format === "vertical" && !state.settings.reframe && E.cam.mode !== "stack"
-      && !(E.cam.zoom > 1.001) && E.cam.cx == null && E.cam.cy == null
-      && !(E.cam.keyframes && E.cam.keyframes.length);
-    const bg = (c.pad_style || state.settings.padStyle) === "black" ? "black" : "blurred";
-    $("edit-crop-help").textContent = E.cam.mode === "manual"
-      ? "Manual camera: move the playhead, then drag the box. Each position is saved as a keyframe and ClipForge pans smoothly between them."
-      : padding
-        ? `The whole picture is fitted on a ${bg} background. Move the box or drag a corner to cut out a part instead.`
-        : "Drag the box to move the crop; drag a corner to resize it. Zoom in to cut off captions or text that are already burned into your video.";
+    updateCropHelp();
     $("edit-pad-row").hidden = !(state.format === "vertical" && !state.settings.reframe);
     $("edit-pad-style").value = E.pad;
     if (E.cam.mode === "manual") {               // show the camera at the start of the clip
@@ -1742,14 +2017,22 @@
     renderKeyList();
     const pv = ensureEditVideo();
     pv.pause(); showEditVideo(false);
-    syncPlayhead(); loadEditFrame(); $("edit-modal").hidden = false;
+    syncPlayhead(); loadEditFrame(); openModal($("edit-modal"));
+    const body = $("edit-modal").querySelector(".modal-body"); if (body) body.scrollTop = 0;
     if (!E.plan && E.cam.mode !== "manual") runFraming();
   }
   function closeEdit() {
-    $("edit-modal").hidden = true; E.idx = null;
+    const modal = $("edit-modal");
+    if (modal.hidden) return;
+    modal.hidden = true; E.idx = null; E.frameReq += 1;
     clearTimeout(E.timer); clearTimeout(E.frameTimer);
     const v = $("edit-video");
     if (v) { v.pause(); showEditVideo(false); }
+    restoreModalFocus();
+  }
+  function focusCard(idx) {              // after a dialog rebuilt the card, keep keyboard focus on it
+    const card = $("clip-" + idx), btn = card && card.querySelector("button");
+    if (btn) btn.focus({ preventScroll: true });
   }
 
   function saveEdit() {
@@ -1787,7 +2070,7 @@
     if (Math.abs(s - c.start) > 0.01 || Math.abs(e - c.end) > 0.01) c.framing = null;     // old speaker analysis no longer fits
     c.start = s; c.end = Math.min(e, dur); c.sub_style = style; c.camera = newCam; c.pad_style = padStyle;
     if (changed) { c.edited = true; c.rendered = null; c.youtube = null; }
-    const i = E.idx; closeEdit(); refreshCard(i); updateBulk();
+    const i = E.idx; closeEdit(); refreshCard(i); updateBulk(); saveActiveSet(); focusCard(i);
     if (simplified) msg(`Saved. Removed ${simplified} redundant keyframe${simplified === 1 ? "" : "s"} from the straight parts of the path.`);
   }
 
@@ -1860,7 +2143,9 @@
     state.clips.push(second);
     if (Array.isArray(state.shown)) state.shown.push([t, e]);
     state.selected.clear();
-    saveActiveSet(); drawAll(); closeEdit();
+    const firstIdx = E.idx;
+    saveActiveSet(); closeEdit(); drawAll();
+    focusCard(firstIdx);
     msg(`Clip cut into two: Clip ${c.rank} runs ${fmtTime(s)}–${fmtTime(t)} and Clip ${rank} runs ${fmtTime(t)}–${fmtTime(e)}. Render each part separately.`);
   }
 
@@ -1902,15 +2187,32 @@
   function applyDrag(ev, first) {
     const { nx, ny } = stagePoint(ev), { wn, hn } = windowFrac(E.cam.zoom), cur = boxCenter();
     if (first) {
-      E.dragStart = nx;
+      E.dragStart = nx; E.dragStartY = ny;
       E.resizing = cornerAt(nx, ny);
       if (!E.resizing && E.cam.mode === "track" && wn < 0.999 && Math.abs(nx - cur.cx) > wn / 2) setMode("fixed");
     }
     if (E.resizing) { resizeCrop(nx, ny); return; }
-    if (E.cam.mode === "track" && wn < 0.999 && Math.abs(nx - E.dragStart) > 0.02) setMode("fixed");
+    // Any deliberate drag (sideways or up/down) makes the crop fixed: the camera no longer follows the speaker.
+    if (E.cam.mode === "track" && (wn < 0.999 || hn < 0.999)
+        && (Math.abs(nx - E.dragStart) > 0.02 || Math.abs(ny - E.dragStartY) > 0.02)) setMode("fixed");
     if ((E.cam.mode === "fixed" || E.cam.mode === "manual") && wn < 0.999) E.cam.cx = clamp(nx, wn / 2, 1 - wn / 2);
     if (hn < 0.999) E.cam.cy = clamp(ny, hn / 2, 1 - hn / 2);
     if (E.cam.mode === "manual") recordKeyframe();       // dragging paints a keyframe at the playhead
+    drawBox();
+  }
+  // Keyboard alternative to dragging: arrow keys move the crop box, Shift moves it faster.
+  function nudgeCrop(dx, dy) {
+    if (!E.cam || E.idx == null || E.cam.mode === "stack") return;
+    const { wn, hn } = windowFrac(E.cam.zoom);
+    if (E.cam.mode === "track") {
+      if (wn >= 0.999 && hn >= 0.999) return;          // nothing to move at 1x
+      setMode("fixed");                                 // same as a drag: the crop stays where you put it
+    }
+    if (E.cam.mode !== "fixed" && E.cam.mode !== "manual") return;
+    const cur = boxCenter();
+    if (wn < 0.999) E.cam.cx = clamp(cur.cx + dx, wn / 2, 1 - wn / 2);
+    if (hn < 0.999) E.cam.cy = clamp(cur.cy + dy, hn / 2, 1 - hn / 2);
+    if (E.cam.mode === "manual") recordKeyframe();
     drawBox();
   }
   function hideBand(frac, where) {                  // zoom just enough to push a band of the picture out of the crop
@@ -2039,16 +2341,16 @@
       if (!confirm("Disconnect YouTube? This removes the saved token from this computer. Rendered clips stay on disk.")) return;
       $("yt-disconnect").disabled = true;
       try {
-        const d = await (await fetch("/api/youtube/disconnect", { method: "POST" })).json();
+        const d = await (await fetch("/api/youtube/disconnect", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })).json();
         if (!d.ok) throw new Error(d.error);
         await loadYouTube(); ytMsg("YouTube disconnected.", false);
       } catch (err) { ytMsg(err.message, true); }
       finally { $("yt-disconnect").disabled = false; }
     });
-    $("yt-publish-cancel").addEventListener("click", () => { $("yt-publish-modal").hidden = true; state.publishing = null; });
+    $("yt-publish-cancel").addEventListener("click", closePublish);
     $("yt-publish-go").addEventListener("click", publishToYouTube);
     $("yt-publish-modal").addEventListener("click", (e) => {
-      if (e.target === $("yt-publish-modal")) { $("yt-publish-modal").hidden = true; state.publishing = null; }
+      if (e.target === $("yt-publish-modal")) closePublish();
     });
 
     const resultSeg = $("result-format-seg");
@@ -2067,8 +2369,13 @@
       if (!confirm("Delete all uploaded videos, working files and rendered clips from this computer? Download anything you want to keep first.")) return;
       const out = $("cleanup-msg");
       try {
-        const d = await (await fetch("/api/cleanup", { method: "POST" })).json();
+        const d = await (await fetch("/api/cleanup", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })).json();
         if (!d.ok) throw new Error(d.error);
+        // Forget the restored clip sets too: their videos and rendered files no longer exist.
+        try {
+          Object.keys(localStorage).filter(k => k.startsWith("clipforge_sets_") || k === "clipforge_jobs" || k === "clipforge_last_upload")
+            .forEach(k => localStorage.removeItem(k));
+        } catch (e) {}
         out.textContent = `Deleted ${d.removed} items, freed ${d.freed_mb} MB. Reloading…`; setTimeout(() => location.reload(), 1200);
       } catch (err) { out.textContent = err.message; }
     });
@@ -2092,13 +2399,20 @@
     $("edit-cancel").addEventListener("click", closeEdit);
     $("edit-save").addEventListener("click", saveEdit);
     $("edit-modal").addEventListener("click", (e) => { if (e.target === $("edit-modal")) closeEdit(); });
+    // Keep keyboard focus inside an open dialog and restore it to the opener when it closes.
+    [["edit-modal", closeEdit], ["yt-publish-modal", closePublish]].forEach(([id, close]) => {
+      $(id).addEventListener("keydown", (e) => {
+        if (e.key === "Tab") trapModalFocus($(id), e);
+        else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); }
+      });
+    });
     document.addEventListener("keydown", (e) => {
       if (e.key !== "Escape") return;
       if (!$("edit-modal").hidden) closeEdit();
-      if (!$("yt-publish-modal").hidden) { $("yt-publish-modal").hidden = true; state.publishing = null; }
+      else if (!$("yt-publish-modal").hidden) closePublish();
     });
     ["edit-start", "edit-end"].forEach(id => $(id).addEventListener("change", () => {
-      E.plan = null; E.win = null;
+      E.plan = null; E.win = null; showError($("edit-error"), "");
       const s = Number($("edit-start").value), e = Number($("edit-end").value);
       if (isFinite(s) && isFinite(e) && e > s) E.playAbs = clamp(E.playAbs, s, e);
       cutWindow(true); syncPlayhead(); loadEditFrame(); scheduleFraming();
@@ -2145,6 +2459,14 @@
     stage.addEventListener("pointerdown", (ev) => { stage.setPointerCapture(ev.pointerId); E.dragging = true; applyDrag(ev, true); });
     stage.addEventListener("pointermove", (ev) => { if (E.dragging) applyDrag(ev, false); });
     ["pointerup", "pointercancel"].forEach(n => stage.addEventListener(n, () => { E.dragging = false; E.resizing = false; }));
+    stage.addEventListener("keydown", (ev) => {
+      const dirs = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+      const d = dirs[ev.key];
+      if (!d || E.idx == null) return;
+      ev.preventDefault(); ev.stopPropagation();       // do not also move the playhead
+      const step = ev.shiftKey ? 0.05 : 0.01;
+      nudgeCrop(d[0] * step, d[1] * step);
+    });
     $("edit-camera").addEventListener("change", (ev) => { setMode(ev.target.value); scheduleFraming(); });
     $("edit-zoom").addEventListener("input", (ev) => { E.cam.zoom = Number(ev.target.value) / 100; drawBox(); scheduleFraming(); });
     $("edit-hide-bottom").addEventListener("click", () => hideBand(0.18, "bottom"));

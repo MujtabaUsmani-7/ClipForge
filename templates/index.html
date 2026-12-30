@@ -43,6 +43,19 @@
   </div>
 
   <main id="top">
+    <!-- CATEGORY SWITCHER -->
+    <div class="category-tabs" role="tablist" aria-label="ClipForge categories">
+      <button id="cat-clips" class="category-tab active" type="button" role="tab" aria-selected="true" aria-controls="category-clips" data-category="clips" tabindex="0">
+        <span class="category-kicker">Main</span>
+        <span class="category-name">Make Your Clips</span>
+      </button>
+      <button id="cat-cc" class="category-tab" type="button" role="tab" aria-selected="false" aria-controls="discover" data-category="cc" tabindex="-1">
+        <span class="category-kicker">Discover</span>
+        <span class="category-name">Find CC Videos</span>
+      </button>
+    </div>
+
+    <div id="category-clips" class="category-panel" role="tabpanel" aria-labelledby="cat-clips" tabindex="0">
     <!-- HERO -->
     <section class="hero">
       <h1>Find the moments <span class="grad">worth sharing</span></h1>
@@ -150,62 +163,6 @@
         </div>
       </div>
 
-    </section>
-
-    <!-- CREATIVE COMMONS DISCOVERY -->
-    <section class="section" id="discover" aria-labelledby="discover-title">
-      <h2 id="discover-title">Find Creative Commons videos</h2>
-      <p class="section-sub">Search popular YouTube videos that their uploaders marked as Creative Commons. Pick one, check the licence, then clip it and publish through the same credit and permission steps as any other video.</p>
-      <div class="card discover-card">
-        <div class="discover-controls">
-          <div class="field discover-query">
-            <label for="discover-query">Topic or keyword</label>
-            <input id="discover-query" type="text" maxlength="80" placeholder="e.g. nature timelapse, cooking, city walk" autocomplete="off">
-          </div>
-          <div class="field">
-            <label for="discover-min-views">Minimum views</label>
-            <select id="discover-min-views">
-              <option value="100000" selected>100K+ views</option>
-              <option value="250000">250K+ views</option>
-              <option value="500000">500K+ views</option>
-              <option value="1000000">1M+ views</option>
-              <option value="5000000">5M+ views</option>
-              <option value="0">Any view count</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="discover-window">Published</label>
-            <select id="discover-window">
-              <option value="30d">Last 30 days</option>
-              <option value="90d" selected>Last 90 days</option>
-              <option value="365d">Last year</option>
-              <option value="any">Any time</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="discover-duration">Video length</label>
-            <select id="discover-duration">
-              <option value="any" selected>Any length</option>
-              <option value="short">Under 4 minutes</option>
-              <option value="medium">4–20 minutes</option>
-              <option value="long">Over 20 minutes</option>
-            </select>
-          </div>
-          <div class="field discover-go-field">
-            <label for="discover-go">&nbsp;</label>
-            <button id="discover-go" class="btn primary" type="button">Find CC videos</button>
-          </div>
-        </div>
-        <div class="discover-status-row">
-          <p id="discover-status" class="muted small" role="status">Checking whether YouTube search is available…</p>
-          <button id="discover-settings" class="btn small" type="button" hidden>Open YouTube settings</button>
-        </div>
-        <div class="note cc-note">
-          <strong>What “Creative Commons” means here:</strong> YouTube’s official API reports the video’s licence as Creative Commons. That is <em>not</em> the same as copyright-free: most Creative Commons videos still require credit and a link to the original, the uploader can change the licence at any time, and music, clips or logos inside the video may have separate terms. Check the video page and licence before you publish.
-        </div>
-        <p id="discover-msg" class="msg" role="status" hidden></p>
-        <div id="discover-results" class="discover-results" hidden></div>
-      </div>
     </section>
 
     <!-- STEP 2 -->
@@ -407,6 +364,64 @@
         <p id="results-msg" class="msg" role="status" hidden></p>
       </div>
       <div id="clip-list" class="clip-list"></div>
+    </section>
+
+    </div>
+
+    <!-- CREATIVE COMMONS DISCOVERY -->
+    <section class="section" id="discover" aria-labelledby="discover-title" role="tabpanel" hidden>
+      <h2 id="discover-title">Find Creative Commons videos</h2>
+      <p class="section-sub">Search popular YouTube videos that their uploaders marked as Creative Commons. Pick one, check the licence, then clip it and publish through the same credit and permission steps as any other video.</p>
+      <div class="card discover-card">
+        <div class="discover-controls">
+          <div class="field discover-query">
+            <label for="discover-query">Topic or keyword</label>
+            <input id="discover-query" type="text" maxlength="80" placeholder="e.g. nature timelapse, cooking, city walk" autocomplete="off">
+          </div>
+          <div class="field">
+            <label for="discover-min-views">Minimum views</label>
+            <select id="discover-min-views">
+              <option value="100000" selected>100K+ views</option>
+              <option value="250000">250K+ views</option>
+              <option value="500000">500K+ views</option>
+              <option value="1000000">1M+ views</option>
+              <option value="5000000">5M+ views</option>
+              <option value="0">Any view count</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="discover-window">Published</label>
+            <select id="discover-window">
+              <option value="30d">Last 30 days</option>
+              <option value="90d" selected>Last 90 days</option>
+              <option value="365d">Last year</option>
+              <option value="any">Any time</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="discover-duration">Video length</label>
+            <select id="discover-duration">
+              <option value="any" selected>Any length</option>
+              <option value="short">Under 4 minutes</option>
+              <option value="medium">4–20 minutes</option>
+              <option value="long">Over 20 minutes</option>
+            </select>
+          </div>
+          <div class="field discover-go-field">
+            <label for="discover-go">&nbsp;</label>
+            <button id="discover-go" class="btn primary" type="button">Find CC videos</button>
+          </div>
+        </div>
+        <div class="discover-status-row">
+          <p id="discover-status" class="muted small" role="status">Checking whether YouTube search is available…</p>
+          <button id="discover-settings" class="btn small" type="button" hidden>Open YouTube settings</button>
+        </div>
+        <div class="note cc-note">
+          <strong>What “Creative Commons” means here:</strong> YouTube’s official API reports the video’s licence as Creative Commons. That is <em>not</em> the same as copyright-free: most Creative Commons videos still require credit and a link to the original, the uploader can change the licence at any time, and music, clips or logos inside the video may have separate terms. Check the video page and licence before you publish.
+        </div>
+        <p id="discover-msg" class="msg" role="status" hidden></p>
+        <div id="discover-results" class="discover-results" hidden></div>
+      </div>
     </section>
 
     <section class="section" id="how">

@@ -22,7 +22,7 @@
     previewEnd: null, rendering: false, editing: null, edit: {},
     edited: { creator: false, title: false, url: false },   // true once the user types in that box
     ai: null, youtube: null, publishing: null, publishBusy: false,
-    discover: { items: [], busy: false, ready: false },
+    discover: { items: [], busy: false, ready: false }, category: "clips",
   };
 
   /* ---------- helpers ---------- */
@@ -300,6 +300,94 @@
     history.replaceState({}, "", location.pathname + location.hash);
   }
 
+  /* ---------- categories: Make Your Clips (main) / Find CC Videos ---------- */
+  function categoryFromHash() {
+    const id = (location.hash || "").replace(/^#/, "");
+    if (!id) return null;
+    if (id === "discover") return "cc";
+    const target = document.getElementById(id), clips = $("category-clips");
+    return target && clips && clips.contains(target) ? "clips" : null;
+  }
+  function setCategory(name, opts) {
+    opts = opts || {};
+    const cat = name === "cc" ? "cc" : "clips";
+    state.category = cat;
+    const clips = $("category-clips"), discover = $("discover");
+    if (!clips || !discover) return;
+    clips.hidden = cat !== "clips";
+    discover.hidden = cat !== "cc";
+    document.querySelectorAll(".category-tab").forEach(b => {
+      const on = b.dataset.category === cat;
+      b.classList.toggle("active", on);
+      b.setAttribute("aria-selected", on ? "true" : "false");
+      b.tabIndex = on ? 0 : -1;
+    });
+    // The fixed clip-summary bar only belongs to the "Make Your Clips" category.
+    document.body.classList.toggle("category-cc", cat === "cc");
+    if (opts.scroll !== false) window.scrollTo({ top: 0, behavior: "smooth" });
+    if (opts.focus) {
+      const active = document.querySelector(".category-tab.active");
+      if (active) active.focus({ preventScroll: true });
+    } else if (cat === "cc") {
+      const q = $("discover-query");
+      if (q) q.focus({ preventScroll: true });
+    }
+  }
+  function initCategories() {
+    const tabs = [...document.querySelectorAll(".category-tab")];
+    tabs.forEach((tab) => {
+      tab.addEventListener("click", () => {
+        const cat = tab.dataset.category === "cc" ? "cc" : "clips";
+        setCategory(cat);
+        try { history.replaceState({}, "", location.pathname + (cat === "cc" ? "#discover" : "#top")); } catch (e) {}
+      });
+      // Roving arrow-key navigation inside the tab list.
+      tab.addEventListener("keydown", (e) => {
+        const i = tabs.indexOf(tab);
+        let next = null;
+        if (e.key === "ArrowRight" || e.key === "ArrowDown") next = tabs[(i + 1) % tabs.length];
+        else if (e.key === "ArrowLeft" || e.key === "ArrowUp") next = tabs[(i - 1 + tabs.length) % tabs.length];
+        else if (e.key === "Home") next = tabs[0];
+        else if (e.key === "End") next = tabs[tabs.length - 1];
+        if (!next) return;
+        e.preventDefault();
+        next.click();
+        next.focus({ preventScroll: true });
+      });
+    });
+    // Header/rail/skip links must first reveal the category that owns their target.
+    document.querySelectorAll('a[href^="#"]').forEach(link => {
+      link.addEventListener("click", (e) => {
+        const id = (link.getAttribute("href") || "").slice(1);
+        if (!id) return;
+        const target = document.getElementById(id), clips = $("category-clips"), discover = $("discover");
+        const want = id === "discover" ? "cc"
+          : target && clips && clips.contains(target) ? "clips"
+          : target && discover && discover.contains(target) ? "cc" : null;
+        if (!want) return;                    // #how, #features, #help are visible in both categories
+        if (state.category !== want) {
+          e.preventDefault();
+          setCategory(want, { scroll: false, focus: false });
+          requestAnimationFrame(() => {
+            const now = document.getElementById(id);
+            if (now) now.scrollIntoView({ block: "start" });
+          });
+          try { history.replaceState({}, "", location.pathname + "#" + id); } catch (err) {}
+        } else if (id === "discover") {
+          e.preventDefault();
+          window.scrollTo({ top: 0, behavior: "smooth" });
+          try { history.replaceState({}, "", location.pathname + "#discover"); } catch (err) {}
+        }
+      });
+    });
+    window.addEventListener("hashchange", () => {
+      const cat = categoryFromHash();
+      if (cat && cat !== state.category) setCategory(cat, { scroll: false, focus: false });
+    });
+    const initial = categoryFromHash();
+    if (initial && initial !== state.category) setCategory(initial, { scroll: false, focus: false });
+  }
+
   /* ---------- Creative Commons discovery (official YouTube Data API) ---------- */
   function discoverMsg(text, isError) {
     const m = $("discover-msg");
@@ -487,6 +575,10 @@
     $("yt-preview").hidden = false; $("yt-note").hidden = false;
     fillAttributionFromYouTube(v);
     updateLicenseUI();
+    // The source preview and credit card live in the main category: reveal it
+    // before scrolling so "Use as source" works from the Find CC Videos category.
+    setCategory("clips", { scroll: false, focus: false });
+    try { history.replaceState({}, "", location.pathname + "#credit"); } catch (e) {}
     renderSummary();
     $("credit").scrollIntoView({ behavior: "smooth", block: "center" });
     const perm = $("attr-permission");
@@ -2570,6 +2662,7 @@
 
   function init() {
     loadSettings(); renderSettings(); checkSystem(); loadAI(); startActiveJobWatch();
+    initCategories();
     loadYouTube().then(handleYouTubeQuery);
     loadRecentVideos();
 

@@ -438,3 +438,20 @@ body.job-active .action-bar{display:none}
 @media(max-width:900px){.discover-controls{grid-template-columns:repeat(2,minmax(0,1fr))}.discover-query{grid-column:1/-1}}
 @media(max-width:760px){.discover-results{grid-template-columns:1fr}}
 @media(max-width:520px){.discover-controls{grid-template-columns:1fr}.discover-go-field label{display:none}.discover-go-field .btn{width:100%}}
+
+/* ---------- top-level categories: Make Your Clips / Find CC Videos ---------- */
+.category-tabs{display:flex;justify-content:center;gap:8px;max-width:640px;margin:28px auto 0;padding:6px;background:var(--card);border:1px solid #ffffff14;border-radius:16px;box-shadow:0 14px 34px #0005}
+.category-tab{flex:1 1 0;min-width:0;display:flex;flex-direction:column;align-items:center;gap:1px;border:1px solid transparent;background:transparent;color:var(--muted);font:inherit;padding:11px 16px;border-radius:12px;cursor:pointer;transition:background .18s,color .18s,box-shadow .18s}
+.category-tab:hover{color:#fff;background:#ffffff0a}
+.category-tab.active{color:#fff;background:linear-gradient(135deg,var(--primary),#5b3fe0);box-shadow:0 8px 22px #7357ff4d}
+.category-tab[data-category="cc"].active{background:linear-gradient(135deg,#18a99a,#0f7f75);box-shadow:0 8px 22px #24c8b545}
+.category-tab:focus-visible{outline:2px solid var(--secondary);outline-offset:2px}
+.category-kicker{font-size:.67rem;font-weight:700;letter-spacing:.12em;text-transform:uppercase;opacity:.78}
+.category-name{font-size:1.02rem;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.category-tabs + .category-panel .hero{padding-top:30px}
+#discover{padding-top:30px}
+#discover h2{font-size:clamp(1.8rem,4.6vw,2.45rem);text-align:center;line-height:1.15;margin-bottom:10px;text-wrap:balance}
+#discover .section-sub{text-align:center;margin:0 auto 22px;max-width:700px}
+body.category-cc .action-bar{display:none}
+.category-panel[hidden],#discover[hidden]{display:none}
+@media(max-width:520px){.category-tabs{gap:6px;margin-top:18px;padding:5px}.category-tab{padding:9px 8px}.category-name{font-size:.9rem}.category-kicker{font-size:.62rem}}

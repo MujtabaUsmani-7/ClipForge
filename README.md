@@ -64,12 +64,15 @@ Close the black window (or press Ctrl+C) to stop it.
    from the saved video, but the permission checkbox is never restored automatically - confirm it each time,
    and a different video always starts with empty credit fields and an unticked box. Files still follow the
    24-hour automatic cleanup.
-   **Or find a Creative Commons source:** open **Find CC videos** in the top menu. Pick a topic and
+   **Or find a Creative Commons source:** use the category switch at the very top of the page —
+   **Make Your Clips** is the main workflow, **Find CC Videos** opens the Creative Commons finder
+   (the **Find CC videos** link in the top menu does the same). Pick a topic and
    filters (for example 500K+ views, last 90 days), press **Find CC videos**, then **Use as source** on a
    result. The video link, creator, title and Creative Commons licence are filled in for you, and each
    result card includes an updated caption and description you can copy. Review the credit, tick the
    permission box yourself, then **Download and create clips**, render, and press **Publish to YouTube**
-   on the rendered clip. The finder never skips the permission tick and never uploads by itself.
+   on the rendered clip. **Use as source** switches back to **Make Your Clips** with the chosen video
+   in place. The finder never skips the permission tick and never uploads by itself.
 2. **Credit the creator** - enter the original creator's name and tick the permission box. For a
    Creative Commons source the description also gets licence wording and a reminder that the licence can
    change and may not cover every clip, song or logo in the video. If you edit the link to a different

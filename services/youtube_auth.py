@@ -245,6 +245,24 @@ def _api_error(code: int, body: str) -> str:
     return f"YouTube returned HTTP {code}: {str(message)[:300]}"
 
 
+def api_get(resource: str, params: dict = None) -> dict:
+    """GET a YouTube Data API v3 resource with the connected account.
+
+    Used by the Creative Commons finder (read-only). The token is refreshed
+    automatically and the access token is never returned to the browser.
+    """
+    token = _load_token()
+    if token is None:
+        raise YouTubeError("Connect your YouTube channel in Settings first.")
+    try:
+        token = _refresh(token)
+    except YouTubeError:
+        raise
+    query = urllib.parse.urlencode(params or {})
+    url = API_BASE + "/" + resource.lstrip("/") + ("?" + query if query else "")
+    return _api_request(url, token)
+
+
 def _fetch_channel(token: dict):
     data = _api_request(API_BASE + "/channels?" + urllib.parse.urlencode(
         {"part": "snippet,statistics", "mine": "true"}), token)

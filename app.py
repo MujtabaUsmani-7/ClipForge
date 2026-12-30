@@ -15,7 +15,8 @@ from flask import (Flask, Response, abort, jsonify, redirect, render_template, r
                    url_for)
 
 import config
-from services import ai_clips, jobs, youtube_auth, youtube_fetch, youtube_pipeline, youtube_upload
+from services import (ai_clips, jobs, youtube_auth, youtube_discover, youtube_fetch, youtube_pipeline,
+                      youtube_upload)
 from services.attribution import AttributionError, build_description, clean_attribution
 from services.framing import plan_framing
 from services.pipeline import load_analysis, rank, run_pipeline
@@ -189,6 +190,7 @@ def upload_entry(upload_id: str, video: Path, info: dict) -> dict:
         "source_url": info.get("source_url") or "",
         "creator": info.get("creator") or "",
         "title": info.get("title") or "",
+        "license": info.get("license") or "",
         "video": info.get("video") or {},
         "has_analysis": summary is not None,
         "analysis": summary,
@@ -342,7 +344,30 @@ def oauth_base_url() -> str:
 def youtube_status():
     data = youtube_auth.status()
     data["redirect_uri"] = youtube_auth.default_redirect_uri(oauth_base_url())
+    data["discover"] = youtube_discover.status(data)
     return jsonify({"ok": True, **data})
+
+
+@app.route("/api/discover", methods=["GET"])
+def discover():
+    """Find popular Creative Commons videos with the official YouTube Data API.
+
+    Read-only. Results are cached briefly and every card carries the licence
+    note, credit and suggested caption/description. Choosing a card only fills
+    in the source; the permission checkbox and the normal clip/render/publish
+    flow still apply.
+    """
+    try:
+        result = youtube_discover.search(
+            query=request.args.get("q", ""),
+            min_views=request.args.get("min_views", 100_000),
+            window=request.args.get("window", "90d"),
+            duration=request.args.get("duration", "any"),
+            max_results=request.args.get("max_results", 18))
+    except youtube_discover.DiscoverError as exc:
+        return jsonify({"ok": False, "error": str(exc),
+                        "discover": youtube_discover.status()}), 400
+    return jsonify(result)
 
 
 @app.route("/oauth/youtube/start")
@@ -627,7 +652,7 @@ def create_job():
         return error(status["error"], 503)
 
     save_upload_meta(upload_id, creator=attr["creator"], title=attr["title"],
-                     source_url=attr["source_url"])
+                     source_url=attr["source_url"], license=attr["license"])
     job = jobs.create_job(upload_id, {"upload_id": upload_id, **settings, "attribution": attr},
                           kind="analysis", client_token=job_client_token(data))
     jobs.start(job["id"], run_pipeline)
@@ -677,7 +702,7 @@ def rerank(upload_id):
         if not attr["permission"]:
             return error("Please confirm that you own this video or have permission from the owner to clip it.")
         save_upload_meta(upload_id, creator=attr["creator"], title=attr["title"],
-                         source_url=attr["source_url"])
+                         source_url=attr["source_url"], license=attr["license"])
         exclude = [[float(a), float(b)] for a, b in (data.get("exclude") or [])][:100]
         result = rank(upload_id, settings, attribution=attr, exclude=exclude,
                       use_ai=settings.get("ai_pick", True))

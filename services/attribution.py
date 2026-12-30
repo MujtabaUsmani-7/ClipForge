@@ -46,6 +46,9 @@ def clean_attribution(data: dict) -> dict:
         "title": _clean(data.get("title"), 150),
         "source_url": normalize_source_url(data.get("source_url", "")),
         "permission": bool(data.get("permission")),
+        # Only the official Creative Commons licence marker is carried through.
+        # It adds licence wording to the description; it never replaces permission.
+        "license": "creativeCommon" if data.get("license") == "creativeCommon" else "",
     }
 
 
@@ -68,6 +71,12 @@ def build_description(attr: dict, start_seconds=None, hook: str = "") -> str:
     if attr.get("source_url"):
         lines.append(f"Watch the full video: {_timestamp_url(attr['source_url'], start_seconds)}")
     lines.append(f"Credit: {creator}.")
+    if attr.get("license") == "creativeCommon":
+        lines.append("License: Creative Commons Attribution (CC BY). The original video is marked as "
+                     "Creative Commons licensed on YouTube and is reused here with credit to "
+                     f"{creator}. Follow the licence terms and link back to the original video.")
+        lines.append("The licence can be changed or removed by the uploader at any time, and music, "
+                     "clips or logos inside the video may not be covered by that licence.")
     lines.append("")
     lines.append(f"Disclaimer: This clip is a short excerpt of content created by {creator}. "
                  f"All rights to the original video belong to {creator}. "

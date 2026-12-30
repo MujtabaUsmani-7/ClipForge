@@ -59,6 +59,9 @@ def run_youtube_pipeline(job_id: str):
         "source_url": opts.get("source_url") or result.get("webpage_url"),
         "creator": attr.get("creator") or "",
         "title": title,
+        # Remember that this source was chosen from the Creative Commons finder,
+        # so regenerated/extra clips keep the licence wording after a reload.
+        "license": attr.get("license") or "",
         "source_video_id": opts.get("video_id") or "",
     }
     (config.UPLOAD_DIR / f"{upload_id}.json").write_text(json.dumps(info), encoding="utf-8")

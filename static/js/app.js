@@ -22,6 +22,7 @@
     previewEnd: null, rendering: false, editing: null, edit: {},
     edited: { creator: false, title: false, url: false },   // true once the user types in that box
     ai: null, youtube: null, publishing: null, publishBusy: false,
+    discover: { items: [], busy: false, ready: false },
   };
 
   /* ---------- helpers ---------- */
@@ -141,14 +142,21 @@
   /* ---------- credit / attribution ---------- */
   function attribution() {
     return { creator: $("attr-creator").value.trim(), title: $("attr-title").value.trim(),
-             source_url: $("attr-url").value.trim(), permission: $("attr-permission").checked };
+             source_url: $("attr-url").value.trim(), permission: $("attr-permission").checked,
+             license: $("attr-license").value };
+  }
+  function updateLicenseUI() {
+    const note = $("attr-license-note");
+    if (note) note.hidden = $("attr-license").value !== "creativeCommon";
   }
   // Credit details and the permission tick belong to one video only. A new video must
   // never inherit the previous video's creator or a checked permission box.
   function resetAttribution() {
     state.edited = { creator: false, title: false, url: false };
     $("attr-creator").value = ""; $("attr-title").value = ""; $("attr-url").value = "";
+    $("attr-license").value = "";
     $("attr-permission").checked = false;
+    updateLicenseUI();
     refreshDescription();
   }
   let descTimer = null;
@@ -178,6 +186,9 @@
     if (!state.edited.url) $("attr-url").value = v.url;
     if (v.title && !state.edited.title) $("attr-title").value = v.title;
     if (v.channel && !state.edited.creator) $("attr-creator").value = v.channel;
+    // A plain pasted link is not treated as Creative Commons unless discovery chose it.
+    if (!state.edited.url) $("attr-license").value = v.license === "creativeCommon" ? "creativeCommon" : "";
+    updateLicenseUI();
     refreshDescription(); renderSummary();
   }
 
@@ -271,9 +282,11 @@
       if (d.error) ytMsg(d.error, true);
       if (d.connected && !d.channel) ytMsg("Connected, but this Google account has no YouTube channel.", true);
       if (d.connected && !d.upload_allowed) ytMsg("Connected, but upload permission was not granted. Disconnect and connect again.", true);
+      if (d.discover) renderDiscoverStatus(d.discover);
       drawAll();
     } catch (err) {
       $("yt-status-loading").hidden = true; $("yt-disconnected").hidden = false;
+      renderDiscoverStatus(null);
       ytMsg("Could not check the YouTube connection: " + err.message, true);
     }
   }
@@ -285,6 +298,202 @@
     else ytMsg(params.get("message") || "YouTube sign-in did not finish. Please try again.", true);
     openSettings("youtube");
     history.replaceState({}, "", location.pathname + location.hash);
+  }
+
+  /* ---------- Creative Commons discovery (official YouTube Data API) ---------- */
+  function discoverMsg(text, isError) {
+    const m = $("discover-msg");
+    if (!m) return;
+    m.className = "msg" + (isError ? " error" : "");
+    showError(m, text);
+  }
+  function renderDiscoverStatus(info) {
+    if (!state.discover) state.discover = { items: [], busy: false, ready: false };
+    const st = $("discover-status");
+    if (!st) return;
+    state.discover.ready = !!(info && info.ready);
+    st.textContent = info && info.message ? info.message
+      : "Could not check whether YouTube search is available.";
+    $("discover-settings").hidden = state.discover.ready;
+    const go = $("discover-go");
+    go.disabled = !state.discover.ready || state.discover.busy;
+    if (!state.discover.busy) go.textContent = "Find CC videos";
+  }
+  async function copyText(text) {
+    try { await navigator.clipboard.writeText(text); return true; }
+    catch (e) {
+      // Older browsers / stricter permissions: fall back to the classic hidden-textarea copy.
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = text; ta.setAttribute("readonly", "");
+        ta.style.position = "fixed"; ta.style.top = "-1000px"; ta.style.opacity = "0";
+        document.body.append(ta); ta.select();
+        const ok = document.execCommand("copy"); ta.remove();
+        return !!ok;
+      } catch (e2) { return false; }
+    }
+  }
+  function copyButton(label, text) {
+    const b = el("button", "btn small", label);
+    if (!text) { b.disabled = true; return b; }
+    b.addEventListener("click", async () => {
+      const ok = await copyText(text);
+      b.textContent = ok ? "Copied ✓" : "Copy failed";
+      setTimeout(() => (b.textContent = label), 1500);
+    });
+    return b;
+  }
+  function discoverPublished(iso) {
+    const d = new Date(iso || "");
+    if (isNaN(d.getTime())) return "";
+    try { return d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }); }
+    catch (e) { return d.toISOString().slice(0, 10); }
+  }
+  function safeThumb(url) {
+    return typeof url === "string" && /^https:\/\//i.test(url) ? url : "";
+  }
+  function buildDiscoverCard(item) {
+    const card = el("article", "discover-item");
+    const link = el("a", "discover-thumb");
+    link.href = item.url; link.target = "_blank"; link.rel = "noopener";
+    link.setAttribute("aria-label", "Open on YouTube: " + item.title);
+    const thumb = safeThumb(item.thumbnail);
+    if (thumb) {
+      const img = document.createElement("img");
+      img.src = thumb; img.alt = ""; img.loading = "lazy"; img.referrerPolicy = "no-referrer";
+      img.addEventListener("error", () => img.remove());
+      link.append(img);
+    }
+    link.append(el("span", "discover-badge discover-views", item.view_label || ""));
+    link.append(el("span", "discover-badge discover-duration", fmtTime(item.duration_seconds || 0)));
+    card.append(link);
+
+    const body = el("div", "discover-body");
+    const title = el("a", "discover-title", item.title || "Untitled video");
+    title.href = item.url; title.target = "_blank"; title.rel = "noopener";
+    const h3 = document.createElement("h3"); h3.append(title); body.append(h3);
+
+    const metaParts = [item.channel || "Unknown creator", item.view_label || ""];
+    const published = discoverPublished(item.published_at);
+    if (published) metaParts.push("Published " + published);
+    body.append(el("p", "muted small discover-meta", metaParts.filter(Boolean).join(" · ")));
+
+    const chips = el("div", "discover-chips");
+    chips.append(el("span", "chip cc", "Creative Commons · YouTube verified"));
+    if (item.has_captions) chips.append(el("span", "chip", "Has captions"));
+    body.append(chips);
+
+    // Suggested text is generated fresh by the server for every result. It always
+    // keeps the creator credit, licence note and disclaimer, and never auto-posts.
+    const details = document.createElement("details");
+    details.className = "discover-copy";
+    const summary = document.createElement("summary");
+    summary.textContent = "Updated caption & description";
+    details.append(summary);
+
+    const capRow = el("div", "discover-copy-block");
+    const capHead = el("div", "desc-head");
+    capHead.append(el("span", "discover-copy-label", "Suggested caption"), copyButton("Copy caption", item.caption || ""));
+    capRow.append(capHead, el("pre", "discover-text", item.caption || ""));
+    details.append(capRow);
+
+    const descRow = el("div", "discover-copy-block");
+    const descHead = el("div", "desc-head");
+    descHead.append(el("span", "discover-copy-label", "Suggested description"), copyButton("Copy description", item.description || ""));
+    descRow.append(descHead, el("pre", "discover-text", item.description || ""));
+    details.append(descRow);
+    body.append(details);
+
+    const actions = el("div", "discover-actions");
+    const use = el("button", "btn small primary", "Use as source");
+    use.title = "Fill in this video as the source. You still review the credit and tick permission before anything is downloaded.";
+    use.addEventListener("click", () => useDiscoverSource(item));
+    const open = el("a", "btn small", "Check licence on YouTube ↗");
+    open.href = item.url; open.target = "_blank"; open.rel = "noopener";
+    actions.append(use, open);
+    body.append(actions);
+    card.append(body);
+    return card;
+  }
+  function renderDiscoverResults(data) {
+    const box = $("discover-results");
+    box.replaceChildren();
+    const items = (data && data.items) || [];
+    if (!items.length) { box.hidden = true; return; }
+    items.forEach(item => box.append(buildDiscoverCard(item)));
+    box.hidden = false;
+  }
+  async function runDiscover() {
+    if (!state.discover) state.discover = { items: [], busy: false, ready: false };
+    if (state.discover.busy) return;
+    if (!state.discover.ready) { discoverMsg("YouTube search is not available yet. Use “Open YouTube settings” above.", true); return; }
+    state.discover.busy = true;
+    const go = $("discover-go");
+    go.disabled = true; go.textContent = "Searching…";
+    discoverMsg("Searching YouTube for Creative Commons videos…");
+    try {
+      const params = new URLSearchParams({
+        q: $("discover-query").value.trim(), min_views: $("discover-min-views").value,
+        window: $("discover-window").value, duration: $("discover-duration").value, max_results: "18" });
+      const res = await fetch("/api/discover?" + params.toString());
+      let data = {};
+      try { data = await res.json(); } catch (e) { throw new Error("The server sent an unexpected answer."); }
+      if (!data.ok) {
+        if (data.discover) renderDiscoverStatus(data.discover);
+        throw new Error(data.error || "Could not search YouTube.");
+      }
+      state.discover.items = data.items || [];
+      renderDiscoverResults(data);
+      const n = state.discover.items.length;
+      discoverMsg(n ? `Found ${n} Creative Commons video${n === 1 ? "" : "s"} with ${data.min_views_label || "the chosen views"}. Each card includes an updated caption and description; pick “Use as source” to clip one.`
+        : "No Creative Commons videos matched those filters. Try a different topic, a wider time window or a lower minimum view count.", !n);
+    } catch (err) {
+      discoverMsg(err.message, true);
+    } finally {
+      state.discover.busy = false;
+      go.disabled = !state.discover.ready; go.textContent = "Find CC videos";
+    }
+  }
+  function useDiscoverSource(item) {
+    if (state.running || state.rendering || state.generating || state.gettingMore) {
+      discoverMsg("Wait for the current job to finish before changing the source video.", true); return;
+    }
+    showError($("yt-error"), ""); showError($("yt-fetch-msg"), "");
+    const previousId = state.youtubeLink && state.youtubeLink.video_id;
+    const sameSource = !!previousId && previousId === item.video_id && !state.upload;
+    // Fill the same source fields a pasted YouTube link uses, so the normal
+    // permission-gated download, clip, render and publish flow handles it.
+    const v = { video_id: item.video_id, url: item.url, title: item.title, channel: item.channel,
+                thumbnail: safeThumb(item.thumbnail), metadata_available: true,
+                embed_url: "https://www.youtube.com/embed/" + encodeURIComponent(item.video_id),
+                license: item.license === "creativeCommon" ? "creativeCommon" : "" };
+    // Only one source is active at a time: choosing a CC video replaces an uploaded file.
+    if (state.upload) {
+      state.upload = null; clearClipState(); hideFilePreview(); showError($("upload-msg"), "");
+      try { localStorage.removeItem("clipforge_last_upload"); } catch (e) {}
+      updateSavedAnalysisUI(); refreshRecentActive();
+    }
+    if (!sameSource) clearClipState();   // clips from a different video must never carry over
+    state.youtubeLink = v; state.source = { type: "youtube", id: v.video_id };
+    $("yt-url").value = v.url;
+    // A newly chosen source always needs a fresh credit review and permission tick.
+    state.edited = { creator: false, title: false, url: false };
+    $("attr-permission").checked = false;
+    $("attr-license").value = v.license;
+    if (v.thumbnail) $("yt-thumb").src = v.thumbnail; else $("yt-thumb").removeAttribute("src");
+    $("yt-title").textContent = v.title || "YouTube video (" + v.video_id + ")";
+    $("yt-channel").textContent = (v.channel ? "by " + v.channel : "") + " · Creative Commons on YouTube";
+    $("yt-embed").src = v.embed_url;
+    $("yt-preview").hidden = false; $("yt-note").hidden = false;
+    fillAttributionFromYouTube(v);
+    updateLicenseUI();
+    renderSummary();
+    $("credit").scrollIntoView({ behavior: "smooth", block: "center" });
+    const perm = $("attr-permission");
+    if (perm) perm.focus({ preventScroll: true });
+    showError($("yt-fetch-msg"), state.format
+      ? "Review the credit details, tick the permission box, then press “Download and create clips”. After rendering, use “Publish to YouTube” on the clip."
+      : "Review the credit details, tick the permission box, choose a format below, then press “Download and create clips”. After rendering, use “Publish to YouTube” on the clip.");
   }
 
   function openPublish(idx) {
@@ -656,6 +865,7 @@
     main.append(el("span", "recent-meta", parts.join(" · ")));
     const badges = el("span", "recent-badges");
     if (up.source === "youtube") badges.append(el("span", "chip youtube", "YouTube"));
+    if (up.license === "creativeCommon") badges.append(el("span", "chip cc", "Creative Commons"));
     if (up.analysis) badges.append(el("span", "chip saved", "Saved analysis"));
     if (up.rendered_clips) badges.append(el("span", "chip", `${up.rendered_clips} rendered`));
     if (up.creator) badges.append(el("span", "chip", `Credit: ${up.creator}`));
@@ -684,7 +894,11 @@
     $("attr-creator").value = up.creator || "";
     $("attr-title").value = up.title || (up.source === "youtube" ? (up.original_name || "") : "");
     $("attr-url").value = up.source_url || "";
+    // Keep the Creative Commons marker saved with this source (it is what gives the
+    // description its licence wording); permission is never remembered.
+    $("attr-license").value = up.license === "creativeCommon" ? "creativeCommon" : "";
     $("attr-permission").checked = false;      // permission is never remembered for another video
+    updateLicenseUI();
     refreshDescription();
   }
 
@@ -2391,8 +2605,22 @@
     dz.addEventListener("drop", (e) => { const f = e.dataTransfer.files[0]; if (f) uploadFile(f); });
 
     [["attr-creator", "creator"], ["attr-title", "title"], ["attr-url", "url"]].forEach(([id, key]) =>
-      $(id).addEventListener("input", () => { state.edited[key] = true; refreshDescription(); renderSummary(); }));
+      $(id).addEventListener("input", () => {
+        state.edited[key] = true;
+        // If the link no longer points at the Creative Commons video chosen in discovery,
+        // drop the licence wording so another video is never described as CC by mistake.
+        if (key === "url" && $("attr-license").value
+            && (!state.youtubeLink || $("attr-url").value.trim() !== state.youtubeLink.url)) {
+          $("attr-license").value = ""; updateLicenseUI();
+        }
+        refreshDescription(); renderSummary();
+      }));
     $("attr-permission").addEventListener("change", renderSummary);
+
+    const dq = $("discover-query");
+    if (dq) dq.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); runDiscover(); } });
+    if ($("discover-go")) $("discover-go").addEventListener("click", runDiscover);
+    if ($("discover-settings")) $("discover-settings").addEventListener("click", () => openSettings("youtube"));
     $("copy-desc").addEventListener("click", async () => {
       try { await navigator.clipboard.writeText($("attr-preview").value); }
       catch (e) { $("attr-preview").select(); document.execCommand("copy"); }

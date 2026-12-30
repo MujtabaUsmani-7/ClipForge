@@ -74,6 +74,10 @@ YOUTUBE_SCOPES = [
     "https://www.googleapis.com/auth/youtube.readonly",
     "https://www.googleapis.com/auth/youtube.upload",
 ]
+# Optional: a YouTube Data API v3 key used only for the Creative Commons finder.
+# A connected YouTube account with read permission works too; the key is an
+# alternative when you do not want to connect an account for searching.
+YOUTUBE_API_KEY = (os.environ.get("YOUTUBE_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
 
 # ---------------------------------------------------------------- Viral AI picker (optional)
 # Off by default. Use a free local Ollama model or any OpenAI-compatible service.

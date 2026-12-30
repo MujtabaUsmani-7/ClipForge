@@ -13,6 +13,10 @@ Optional extras, all off until you choose them:
   the fallback.
 * **YouTube publishing** - connect your own channel with Google sign-in and upload rendered clips,
   with the creator credit already in the description. Private by default.
+* **Creative Commons video finder** - search YouTube (official Data API) for popular videos whose
+  uploader marked them as Creative Commons, with minimum-view filters, updated caption/description
+  suggestions, and a one-click **Use as source** that feeds the normal permission-gated clip, render
+  and publish flow. Creative Commons is **not** "copyright free" - see section D5.
 
 ---------------------------------------------------------------------------
 ## A. Installation on Windows (about 10 minutes, one time)
@@ -60,7 +64,16 @@ Close the black window (or press Ctrl+C) to stop it.
    from the saved video, but the permission checkbox is never restored automatically - confirm it each time,
    and a different video always starts with empty credit fields and an unticked box. Files still follow the
    24-hour automatic cleanup.
-2. **Credit the creator** - enter the original creator's name and tick the permission box.
+   **Or find a Creative Commons source:** open **Find CC videos** in the top menu. Pick a topic and
+   filters (for example 500K+ views, last 90 days), press **Find CC videos**, then **Use as source** on a
+   result. The video link, creator, title and Creative Commons licence are filled in for you, and each
+   result card includes an updated caption and description you can copy. Review the credit, tick the
+   permission box yourself, then **Download and create clips**, render, and press **Publish to YouTube**
+   on the rendered clip. The finder never skips the permission tick and never uploads by itself.
+2. **Credit the creator** - enter the original creator's name and tick the permission box. For a
+   Creative Commons source the description also gets licence wording and a reminder that the licence can
+   change and may not cover every clip, song or logo in the video. If you edit the link to a different
+   video, that licence wording is removed automatically.
 3. **Choose a format** - Short Video (9:16) or Landscape Video (16:9).
 4. **Configure** - number of clips, duration, clip quality (1080p, 720p or 480p), subtitle style, speech accuracy, spoken language
    (leave **Auto-detect** unless the subtitles come out in the wrong language). For short videos, **Short-video background**
@@ -152,6 +165,8 @@ Run **python selftest.py** (inside the activated environment) - it tells you exa
 | Google says "redirect_uri_mismatch" | In Google Cloud, add `http://127.0.0.1:5000/oauth/youtube/callback` exactly, or the port you use, to the OAuth client. |
 | YouTube upload fails with quota | The daily YouTube Data API quota for your Google Cloud project is used up. Try again tomorrow or use another project. |
 | YouTube upload says upload permission missing | Disconnect, connect again, and accept the upload permission on Google's consent screen. |
+| "Find CC videos" says YouTube search is not available | Connect YouTube in Settings (accept the read permission), or set `YOUTUBE_API_KEY`, then reload the page. |
+| "Find CC videos" says the daily quota is used up | The Google Cloud project's YouTube Data API quota (10,000 units/day) is used up. Try again tomorrow or use another project/key. |
 
 ---------------------------------------------------------------------------
 ## D. Settings you can change in config.py
@@ -228,6 +243,36 @@ Notes:
 * Public uploads made by an unverified app may be locked as private by YouTube. Check YouTube Studio.
 * Only upload videos you made or have permission to use, and keep the creator credit in the description.
 
+## D5. Optional: Creative Commons video finder (and what it is not)
+The **Find Creative Commons videos** section queries YouTube Data API v3 `search.list` with
+`videoLicense=creativeCommon` and `order=viewCount`, then checks each result with `videos.list`
+(actual licence, view count, duration, live/private status, embeddable flag). Only videos that YouTube
+still reports as **Creative Commons**, public, not live, and above your minimum views (100K, 250K,
+500K, 1M, 5M or any) are shown. The default page asks for at least 100K views because smaller numbers
+are not the "hundreds of thousands or millions" the finder is meant for; you can lower it with "Any
+view count".
+
+To turn it on, use **either**:
+* a connected YouTube account from section D4 (it already requests read-only access plus upload), or
+* a YouTube Data API v3 key: set `YOUTUBE_API_KEY` in your environment (or `YOUTUBE_API_KEY` in
+  `config.py`). The key is only used for searching and is never sent to the browser. If you have not
+  connected an account, the upload button stays off until you do.
+
+Costs and limits:
+* `search.list` costs 100 quota units per call and `videos.list` costs 1; the free daily quota is
+  10,000 units per Google Cloud project. Results are cached in memory for 10 minutes, so pressing the
+  button again with the same filters does not spend quota.
+* If the quota is used up or the connection expired, the section says so and links to YouTube settings.
+* YouTube's `order=viewCount` is an estimate of popularity; results are then sorted by real view count
+  from `videos.list`, and videos below your minimum are dropped.
+
+**Creative Commons is not the same as copyright-free.** Most Creative Commons videos still require
+credit and a link to the original; the uploader can change or remove the licence at any time; and
+music, clips, logos or other third-party material inside the video may not be covered. ClipForge only
+reports what YouTube's API says at search time and adds licence wording to the suggested caption and
+description - it cannot verify the actual rights. Check the video page and licence yourself before
+publishing, and keep the credit and disclaimer.
+
 ## E. How scoring works (honest summary)
 Each suggested clip gets a 0-100 "AI Estimated Highlight" score: speech content 30%, opening hook 14%,
 recognised hook type 16%, audio energy 22%, completeness 18%. Visual activity is not scored. Clips start/end on sentence
@@ -266,7 +311,8 @@ app.py (server) - config.py - selftest.py - setup_windows.bat / run_windows.bat
 services/: video_processor (FFmpeg), transcription (Faster-Whisper), audio_analyzer, visual_analyzer (OpenCV),
 highlight_detector, ai_clips (optional viral AI), framing (face detection), subtitles, clip_generator,
 pipeline / render_pipeline / jobs, attribution, youtube_metadata, youtube_fetch (optional link download),
-youtube_pipeline, youtube_auth (optional OAuth + upload), youtube_upload, system_check
+youtube_pipeline, youtube_auth (optional OAuth + upload + read API), youtube_upload, youtube_discover
+(Creative Commons finder), system_check
 templates/index.html - static/css/style.css - static/js/app.js - models/ (face detector files - do not delete) -
 uploads, work, outputs, secrets/ (tokens and AI keys - never share this folder)
 
@@ -274,7 +320,9 @@ uploads, work, outputs, secrets/ (tokens and AI keys - never share this folder)
 Real audience-retention analytics (the owner's private YouTube Analytics data) are not used yet; scores are estimates.
 Live-stream recording, batch processing and cloud deployment are also future work. Downloading a YouTube link is
 optional, requires you to own or have permission for the video, and can be blocked by YouTube at any time; uploading
-the original file is always the most reliable option. The optional YouTube account connection only publishes clips.
+the original file is always the most reliable option. The optional YouTube account connection publishes clips and
+can read search results. The Creative Commons finder only reports YouTube's licence flag - it is not legal advice
+and cannot guarantee that a video, or every piece of media inside it, is free to reuse.
 
 To deploy on a server later, run the Flask app with a production server such as waitress or gunicorn instead of
 `python app.py`, use HTTPS, set `HOST` / `PORT` deliberately, and register the matching HTTPS redirect URI in Google

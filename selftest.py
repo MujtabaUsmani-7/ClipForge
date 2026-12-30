@@ -261,6 +261,144 @@ def main():
             config.UPLOAD_DIR, config.OUTPUT_DIR, config.WORK_DIR = saved
     check("Render manifest accounting", render_manifest)
 
+    def discover_cc():
+        import config
+        import app as app_module
+        from services import attribution, youtube_auth, youtube_discover as yd
+
+        def video(vid, views, lic="creativeCommon", dur="PT5M", live="none"):
+            return {
+                "id": vid,
+                "snippet": {"title": "Northern Lights Timelapse", "channelTitle": "Aurora Films",
+                            "liveBroadcastContent": live, "publishedAt": "2026-01-02T00:00:00Z",
+                            "thumbnails": {"high": {"url": "https://i.ytimg.com/vi/x/hq.jpg"}}},
+                "statistics": {"viewCount": str(views), "likeCount": "12", "commentCount": "3"},
+                "contentDetails": {"license": lic, "duration": dur, "caption": "true"},
+                "status": {"privacyStatus": "public", "embeddable": True},
+            }
+
+        good_hi = video("abcdefghijk", 2_500_000, dur="PT8M")
+        good_lo = video("bcdefghijkl", 150_000, dur="PT45S")
+        standard = video("cdefghijklm", 9_000_000, lic="youtube")
+        low = video("ddefghijklm", 50_000)
+        live = video("eefghijklmn", 4_000_000, live="live")
+        calls = []
+
+        def fake_api(resource, params):
+            calls.append((resource, dict(params)))
+            if resource == "search":
+                return {"items": [{"id": {"videoId": v}} for v in
+                                  ("abcdefghijk", "bcdefghijkl", "cdefghijklm", "ddefghijklm", "eefghijklmn")]}
+            if resource == "videos":
+                return {"items": [standard, low, good_lo, live, good_hi]}
+            raise AssertionError("unexpected resource " + resource)
+
+        saved = (yd.auth_mode, yd._api_get, config.YOUTUBE_API_KEY,
+                 youtube_auth._load_token, youtube_auth._refresh, youtube_auth._api_request)
+        yd.auth_mode, yd._api_get, config.YOUTUBE_API_KEY = (lambda: "api_key"), fake_api, "test-key"
+        yd.clear_cache()
+        try:
+            # Filtering: only Creative Commons, public and non-live videos above the view floor.
+            if yd.normalize_video(standard) is not None or yd.normalize_video(low) is not None:
+                raise RuntimeError("a standard-licence or low-view video passed the filter")
+            if yd.normalize_video(live) is not None:
+                raise RuntimeError("a live broadcast passed the filter")
+            if yd._iso_duration_seconds("PT1H2M3S") != 3723 or yd._iso_duration_seconds("PT45S") != 45:
+                raise RuntimeError("ISO-8601 duration parsing is wrong")
+
+            result = yd.search("aurora", 100_000, "any", "medium", 10)
+            items = result["items"]
+            if [x["video_id"] for x in items] != ["abcdefghijk", "bcdefghijkl"] or result["count"] != 2:
+                raise RuntimeError(f"wrong CC results or order: {[x['video_id'] for x in items]}")
+            if items[0]["view_label"] != "2.5M views" or not items[0]["has_captions"] or items[0]["duration_seconds"] != 480:
+                raise RuntimeError(f"view/duration labels are wrong: {items[0]}")
+            search_params = calls[0][1]
+            if (calls[0][0] != "search" or search_params.get("videoLicense") != "creativeCommon"
+                    or search_params.get("order") != "viewCount" or search_params.get("type") != "video"
+                    or search_params.get("videoDuration") != "medium" or "publishedAfter" in search_params):
+                raise RuntimeError(f"search uses the wrong filters: {search_params}")
+            if calls[1][0] != "videos" or "contentDetails" not in calls[1][1]["part"]:
+                raise RuntimeError("videos.list did not request licence/content details")
+            item = items[0]
+            for needle in ("By Aurora Films", "2.5M views", "Creative Commons", "https://www.youtube.com/watch?v=abcdefghijk", "#CreativeCommons"):
+                if needle not in item["caption"]:
+                    raise RuntimeError(f"caption is missing {needle!r}: {item['caption']}")
+            for needle in ("Aurora Films", "Creative Commons Attribution", "can be changed", "Disclaimer", "#CreativeCommons"):
+                if needle not in item["description"]:
+                    raise RuntimeError(f"description is missing {needle!r}: {item['description']}")
+            if "#Shorts" not in item["hashtags"]:
+                raise RuntimeError("hashtag suggestions are incomplete")
+
+            # A second identical search is served from cache (no extra API quota).
+            before = len(calls)
+            again = yd.search("aurora", 100_000, "any", "medium", 10)
+            if len(calls) != before or again["items"][0]["video_id"] != "abcdefghijk":
+                raise RuntimeError("repeated search was not served from cache")
+
+            # The license marker is carried into attribution/description only when it is exactly creativeCommon.
+            cc_attr = attribution.clean_attribution({"creator": "Aurora Films", "title": "Northern Lights Timelapse",
+                                                     "source_url": "https://youtu.be/abcdefghijk", "license": "creativeCommon"})
+            if cc_attr["license"] != "creativeCommon" or cc_attr["source_url"] != "https://www.youtube.com/watch?v=abcdefghijk":
+                raise RuntimeError(f"CC attribution was not cleaned correctly: {cc_attr}")
+            if attribution.clean_attribution({**cc_attr, "license": "standard"})["license"] != "":
+                raise RuntimeError("an unknown licence value was accepted")
+            text = attribution.build_description(cc_attr)
+            for needle in ("License: Creative Commons Attribution", "can be changed", "Disclaimer", "Aurora Films"):
+                if needle not in text:
+                    raise RuntimeError(f"CC description is missing {needle!r}: {text}")
+            if "Creative Commons Attribution" in attribution.build_description({**cc_attr, "license": ""}):
+                raise RuntimeError("a normal video was labelled Creative Commons")
+            # Recent videos remember the licence marker so regenerated clips keep the wording.
+            recent = app_module.upload_entry("f" * 32, tmp / "not-on-disk.mp4",
+                                             {"creator": "Aurora Films", "license": "creativeCommon"})
+            if recent.get("license") != "creativeCommon":
+                raise RuntimeError(f"the licence marker was lost from recent videos: {recent}")
+
+            # The read-only endpoint uses the same filters and reports bad input clearly.
+            client = app_module.app.test_client()
+            r = client.get("/api/discover?q=aurora&min_views=100000&window=any&duration=medium&max_results=10")
+            data = r.get_json()
+            if r.status_code != 200 or not data.get("ok") or data["count"] != 2:
+                raise RuntimeError(f"/api/discover returned the wrong result: {r.status_code} {data}")
+            if len(calls) != before:
+                raise RuntimeError("/api/discover bypassed the search cache")
+            bad = client.get("/api/discover?min_views=abc")
+            if bad.status_code != 400 or bad.get_json().get("ok"):
+                raise RuntimeError("invalid minimum views was not rejected")
+
+            # Server-side permission gate: no download starts without the checkbox, even for a CC source.
+            r = client.post("/api/youtube/fetch", json={
+                "url": "https://www.youtube.com/watch?v=abcdefghijk", "format": "vertical",
+                "settings": {}, "attribution": {"creator": "Aurora Films", "title": "Northern Lights Timelapse",
+                                                 "source_url": "https://www.youtube.com/watch?v=abcdefghijk",
+                                                 "license": "creativeCommon", "permission": False}})
+            data = r.get_json()
+            if r.status_code != 400 or "permission" not in str(data.get("error", "")).lower():
+                raise RuntimeError(f"a download without permission was not blocked: {r.status_code} {data}")
+            if any(j.get("kind") == "download" for j in list(app_module.jobs._JOBS.values())):
+                raise RuntimeError("a download job was created without permission")
+
+            # OAuth read path: the bearer token stays in the header, never in the URL.
+            seen = {}
+
+            def fake_request(url, token, payload=None, timeout=30, method=None):
+                seen["url"], seen["token"] = url, token
+                return {"items": []}
+            youtube_auth._load_token = lambda: {"access_token": "secret-access", "refresh_token": "r"}
+            youtube_auth._refresh = lambda token, force=False: token
+            youtube_auth._api_request = fake_request
+            got = youtube_auth.api_get("search", {"part": "snippet", "videoLicense": "creativeCommon"})
+            if got != {"items": []} or "secret-access" in seen["url"] or seen["token"].get("access_token") != "secret-access":
+                raise RuntimeError(f"OAuth API helper used the token incorrectly: {seen}")
+            if "videoLicense=creativeCommon" not in seen["url"] or not seen["url"].startswith("https://www.googleapis.com/youtube/v3/search?"):
+                raise RuntimeError(f"OAuth API helper built the wrong URL: {seen['url']}")
+            return "CC filter, view floor, caption/description, cache, endpoint, permission gate, OAuth helper OK"
+        finally:
+            (yd.auth_mode, yd._api_get, config.YOUTUBE_API_KEY,
+             youtube_auth._load_token, youtube_auth._refresh, youtube_auth._api_request) = saved
+            yd.clear_cache()
+    check("Creative Commons discovery and licence text", discover_cc)
+
     if "--speech" in sys.argv:
         def speech():
             from services.transcription import transcribe

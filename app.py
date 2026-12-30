@@ -34,6 +34,11 @@ config.ensure_folders()
 
 ID_RE = re.compile(r"^[0-9a-f]{32}$")
 CLIP_FILE_RE = re.compile(r"^clip\d{1,3}_\d{1,6}-\d{1,6}_[0-9a-f]{6}\.mp4$")
+RENDER_FORMATS = ("vertical", "landscape")
+RENDER_MANIFEST_NAME = ".renders.json"
+RENDER_MANIFEST_VERSION = 1
+RENDER_PRUNE_GRACE_SECONDS = 600      # never delete a movie this fresh unless the manifest already owned it
+_RENDER_MANIFEST_LOCK = threading.Lock()
 SUB_STYLES = {"clean", "bold", "minimal"}
 WHISPER_MODELS = {"tiny", "base", "small"}
 # Empty means "detect automatically". These are the languages the settings menu offers.
@@ -101,10 +106,65 @@ def analysis_summary(upload_id: str):
             "sentences": len(sentences)}
 
 
+def _manifest_formats(raw) -> dict:
+    """Keep only valid, unique clip filenames for each format."""
+    cleaned = {}
+    for fmt in RENDER_FORMATS:
+        names = raw.get(fmt) if isinstance(raw, dict) else None
+        kept = []
+        for name in names if isinstance(names, list) else []:
+            if isinstance(name, str) and CLIP_FILE_RE.match(name) and name not in kept:
+                kept.append(name)
+        cleaned[fmt] = kept
+    return cleaned
+
+
+def load_render_manifest(upload_id: str):
+    """The saved per-format filename lists, or None when no valid manifest exists yet."""
+    try:
+        raw = json.loads((config.OUTPUT_DIR / upload_id / RENDER_MANIFEST_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if (not isinstance(raw, dict) or raw.get("version") != RENDER_MANIFEST_VERSION
+            or not isinstance(raw.get("formats"), dict)):
+        return None
+    return {"version": RENDER_MANIFEST_VERSION, "formats": _manifest_formats(raw["formats"])}
+
+
+def _write_render_manifest(upload_id: str, formats: dict):
+    folder = config.OUTPUT_DIR / upload_id
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / RENDER_MANIFEST_NAME
+    tmp = folder / (RENDER_MANIFEST_NAME + ".tmp")
+    tmp.write_text(json.dumps({"version": RENDER_MANIFEST_VERSION, "formats": formats}), encoding="utf-8")
+    tmp.replace(path)                  # atomic: readers never see half a manifest
+
+
+def _count_manifest_renders(upload_id: str, manifest) -> int:
+    folder = config.OUTPUT_DIR / upload_id
+    if manifest is None or not folder.is_dir():
+        return 0
+    names = {name for fmt in RENDER_FORMATS for name in manifest["formats"].get(fmt, [])}
+    try:
+        return sum(1 for name in names if (folder / name).is_file())
+    except OSError:
+        return 0
+
+
 def rendered_count(upload_id: str) -> int:
+    """How many current rendered clips this upload has.
+
+    Uses the render manifest when it exists. Output folders created before the
+    manifest existed fall back to counting their MP4 files until the browser
+    sends the current clip sets once.
+    """
     folder = config.OUTPUT_DIR / upload_id
     if not folder.is_dir():
         return 0
+    with _RENDER_MANIFEST_LOCK:
+        manifest = load_render_manifest(upload_id)
+        if manifest is not None:
+            return _count_manifest_renders(upload_id, manifest)
     try:
         return sum(1 for f in folder.iterdir() if f.suffix.lower() == ".mp4")
     except OSError:
@@ -139,6 +199,12 @@ def upload_entry(upload_id: str, video: Path, info: dict) -> dict:
 
 def error(message, status=400):
     return jsonify({"ok": False, "error": message}), status
+
+
+def job_client_token(data) -> str | None:
+    """Optional browser-made request token, used to find a job after a reload."""
+    token = data.get("client_token") if isinstance(data, dict) else None
+    return token if isinstance(token, str) and ID_RE.match(token) else None
 
 
 @app.before_request
@@ -255,7 +321,7 @@ def youtube_fetch_start():
                **settings, "attribution": attr}
     job = jobs.create_job(upload_id, options,
                           stages=[("download", "Downloading from YouTube", True)] + jobs.STAGES,
-                          kind="download")
+                          kind="download", client_token=job_client_token(data))
     jobs.start(job["id"], youtube_pipeline.run_youtube_pipeline)
     return jsonify({"ok": True, "job_id": job["id"], "upload_id": upload_id, "video_id": video_id})
 
@@ -347,7 +413,7 @@ def youtube_publish():
                "description": description, "privacy": privacy,
                "made_for_kids": bool(data.get("made_for_kids"))}
     job = jobs.create_job(upload_id, options, stages=[("youtube", "Uploading to YouTube", True)],
-                          kind="publish")
+                          kind="publish", client_token=job_client_token(data))
     jobs.start(job["id"], youtube_upload.run_youtube_upload)
     return jsonify({"ok": True, "job_id": job["id"]})
 
@@ -479,6 +545,65 @@ def list_uploads():
     return jsonify({"ok": True, "uploads": items})
 
 
+@app.route("/api/uploads/<upload_id>/renders", methods=["POST"])
+def sync_renders(upload_id):
+    """Remember which rendered files belong to the browser's current clip sets.
+
+    The browser sends the filenames shown on its Short and Landscape cards.
+    Any MP4 that is no longer referenced by either set is superseded and is
+    deleted once no job for this upload is running. Fresh files that the old
+    manifest did not know about are kept for a grace period, so a file that a
+    just-started render is still writing can never be mistaken for an orphan.
+    """
+    if not ID_RE.match(upload_id) or find_upload(upload_id) is None:
+        return error("Uploaded video not found.", 404)
+    data = request.get_json(silent=True) or {}
+    raw = data.get("formats")
+    if not isinstance(raw, dict):
+        return error("The rendered clip list is invalid.")
+    requested = {}
+    for fmt in RENDER_FORMATS:
+        names = raw.get(fmt) or []
+        if not isinstance(names, list) or len(names) > 60:
+            return error("The rendered clip list is invalid.")
+        for name in names:
+            if not isinstance(name, str) or not CLIP_FILE_RE.match(name):
+                return error("A rendered clip name is invalid.")
+        requested[fmt] = names
+
+    folder = config.OUTPUT_DIR / upload_id
+    with _RENDER_MANIFEST_LOCK:
+        old = load_render_manifest(upload_id)
+        old_formats = old["formats"] if old else {fmt: [] for fmt in RENDER_FORMATS}
+        current = {}
+        for fmt in RENDER_FORMATS:
+            kept = []
+            for name in requested[fmt]:
+                if name not in kept and (folder / name).is_file():
+                    kept.append(name)
+            current[fmt] = kept
+        if old is None or current != old_formats:
+            _write_render_manifest(upload_id, current)     # only real changes reset the folder's cleanup clock
+
+        keep = {name for names in current.values() for name in names}
+        previously_owned = {name for names in old_formats.values() for name in names}
+        removed = []
+        if not jobs.active_for_upload(upload_id):
+            cutoff = time.time() - RENDER_PRUNE_GRACE_SECONDS
+            for path in folder.glob("*.mp4"):
+                if path.name in keep or not CLIP_FILE_RE.match(path.name):
+                    continue
+                try:
+                    if path.name not in previously_owned and path.stat().st_mtime > cutoff:
+                        continue
+                    path.unlink()
+                    removed.append(path.name)
+                except OSError:
+                    pass
+        count = _count_manifest_renders(upload_id, load_render_manifest(upload_id))
+    return jsonify({"ok": True, "rendered_clips": count, "removed": removed})
+
+
 # ------------------------------------------------------------------ jobs
 @app.route("/api/jobs", methods=["POST"])
 def create_job():
@@ -504,7 +629,7 @@ def create_job():
     save_upload_meta(upload_id, creator=attr["creator"], title=attr["title"],
                      source_url=attr["source_url"])
     job = jobs.create_job(upload_id, {"upload_id": upload_id, **settings, "attribution": attr},
-                          kind="analysis")
+                          kind="analysis", client_token=job_client_token(data))
     jobs.start(job["id"], run_pipeline)
     return jsonify({"ok": True, "job_id": job["id"]})
 
@@ -514,6 +639,17 @@ def active_jobs():
     """Jobs that are still queued or running, so a reloaded page can show them and offer Cancel."""
     items = jobs.active()
     return jsonify({"ok": True, "count": len(items), "jobs": items})
+
+
+@app.route("/api/jobs/by-token/<token>")
+def job_by_token(token):
+    """Find a job from the request token the browser saved before sending its POST."""
+    if not ID_RE.match(token):
+        return error("Not found.", 404)
+    job = jobs.find_by_token(token)
+    if job is None:
+        return error("Job not found.", 404)
+    return jsonify({"ok": True, "job": job})
 
 
 @app.route("/api/jobs/<job_id>")
@@ -699,7 +835,7 @@ def render():
     except (ValueError, AttributionError, VideoInvalidError) as exc:
         return error(str(exc))
     job = jobs.create_job(upload_id, {"upload_id": upload_id, **settings, "attribution": attr, "clips": clips},
-                          stages=render_stages(clips), kind="render")
+                          stages=render_stages(clips), kind="render", client_token=job_client_token(data))
     jobs.start(job["id"], run_render)
     return jsonify({"ok": True, "job_id": job["id"]})
 

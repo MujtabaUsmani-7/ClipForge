@@ -3,6 +3,7 @@
 It checks your installation and runs the whole video pipeline on a small test video it creates itself.
 Nothing is uploaded anywhere. All temporary files are deleted at the end.
 """
+import os
 import shutil
 import subprocess
 import sys
@@ -188,6 +189,77 @@ def main():
         return f"top-bar pixel {top}, 720x1280"
     check("Fit the whole video on a black background", lambda: pad_background("black"))
     check("Fit the whole video on a blurred background", lambda: pad_background("blur"))
+
+    def render_manifest():
+        import config
+        import app as app_module
+        saved = (config.UPLOAD_DIR, config.OUTPUT_DIR, config.WORK_DIR)
+        up, out, work = tmp / "manifest_uploads", tmp / "manifest_outputs", tmp / "manifest_work"
+        for folder in (up, out, work):
+            folder.mkdir()
+        upload_id = "a" * 32
+        (up / f"{upload_id}.mp4").write_bytes(b"0")
+        config.UPLOAD_DIR, config.OUTPUT_DIR, config.WORK_DIR = up, out, work
+        try:
+            client = app_module.app.test_client()
+            folder = out / upload_id
+            folder.mkdir()
+            names = [f"clip{i}_0-10_{i:06x}.mp4" for i in (1, 2, 3)]
+            for name in names:
+                (folder / name).write_bytes(b"x")
+            fresh = "clip4_0-10_000004.mp4"               # could be a render that is still being written
+            (folder / fresh).write_bytes(b"x")
+            old = time.time() - 3600
+            os.utime(folder / names[2], (old, old))       # an old file no clip card uses
+
+            url = f"/api/uploads/{upload_id}/renders"
+            r = client.post(url, json={"formats": {"vertical": [names[0], names[1]], "landscape": []}})
+            data = r.get_json()
+            if (r.status_code != 200 or data["rendered_clips"] != 2 or names[2] not in data["removed"]
+                    or (folder / names[2]).exists() or not (folder / fresh).is_file()):
+                raise RuntimeError(f"old orphan was not pruned, or the fresh file was removed: {r.status_code} {data}")
+
+            r = client.post(url, json={"formats": {"vertical": [names[0]], "landscape": [names[1]]}})
+            data = r.get_json()
+            if data["rendered_clips"] != 2 or data["removed"] or not (folder / names[1]).is_file():
+                raise RuntimeError(f"a file used by the other format was removed: {data}")
+
+            r = client.post(url, json={"formats": {"vertical": [names[0]], "landscape": []}})
+            data = r.get_json()
+            if data["rendered_clips"] != 1 or data["removed"] != [names[1]] or (folder / names[1]).exists():
+                raise RuntimeError(f"superseded file was not pruned: {data}")
+
+            listed = client.get("/api/uploads").get_json()["uploads"]
+            if not listed or listed[0]["rendered_clips"] != 1:
+                raise RuntimeError(f"recent badge count does not use the manifest: {listed}")
+
+            ghost = "clip9_0-10_abcdef.mp4"
+            r = client.post(url, json={"formats": {"vertical": [names[0], ghost], "landscape": []}})
+            if r.get_json()["rendered_clips"] != 1 or ghost in app_module.load_render_manifest(upload_id)["formats"]["vertical"]:
+                raise RuntimeError("a missing file was written to the manifest")
+            if client.post(url, json={"formats": {"vertical": ["../evil.mp4"], "landscape": []}}).status_code != 400:
+                raise RuntimeError("an invalid clip filename was accepted")
+
+            guard = "clip5_0-10_000005.mp4"              # old, unused, but a job for this upload is still active
+            (folder / guard).write_bytes(b"x")
+            os.utime(folder / guard, (old, old))
+            busy = app_module.jobs.create_job(upload_id, {}, kind="render")
+            same = {"formats": {"vertical": [names[0]], "landscape": []}}
+            if client.post(url, json=same).get_json()["removed"] or not (folder / guard).is_file():
+                raise RuntimeError("a file was pruned while a job for the upload was active")
+            app_module.jobs.update(busy["id"], status="failed")
+            if client.post(url, json=same).get_json()["removed"] != [guard] or (folder / guard).exists():
+                raise RuntimeError("the unused file was not pruned after the job stopped")
+
+            token = "b" * 32
+            job = app_module.jobs.create_job(upload_id, {}, kind="render", client_token=token)
+            found = client.get(f"/api/jobs/by-token/{token}").get_json()
+            if not found.get("ok") or found["job"]["id"] != job["id"] or "client_token" in found["job"]:
+                raise RuntimeError("job lookup by request token failed")
+            return "prune, shared formats, badge count, token lookup OK"
+        finally:
+            config.UPLOAD_DIR, config.OUTPUT_DIR, config.WORK_DIR = saved
+    check("Render manifest accounting", render_manifest)
 
     if "--speech" in sys.argv:
         def speech():

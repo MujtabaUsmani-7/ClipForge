@@ -967,6 +967,7 @@
     }
     renderActiveJob(items);
     scheduleActiveRefresh(items.length ? 1500 : 8000);
+    resolvePendingJobs();                // jobs whose POST response never reached this page before a reload
     // Pick up jobs this browser started (even before a reload) that have just finished.
     const activeIds = new Set(items.map(j => j.id));
     const pending = trackedJobs.filter(id => !activeIds.has(id));
@@ -1033,19 +1034,21 @@
     $("progress-section").hidden = false; $("results-section").hidden = true; showError($("job-error"), ""); updateRail();
     $("job-message").textContent = "Starting…";
     $("progress-section").scrollIntoView({ behavior: "smooth" });
+    const token = beginPendingJob("analysis", state.upload.upload_id);
     try {
       const res = await fetch("/api/jobs", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ upload_id: state.upload.upload_id, format: state.format,
-                               settings: apiSettings(), attribution: attribution() }) });
+                               settings: apiSettings(), attribution: attribution(), client_token: token }) });
       const data = await res.json();
       if (!data.ok) throw new Error(data.error);
+      finishPendingJob(token);
       clearTimeout(state.jobTimer); showCancel("cancel-job-btn", data.job_id); trackJob(data.job_id);
       pollJob(data.job_id, JOB_IDS, null, (job) => {
         finishJob();
         if (job && job.status === "completed") renderResults(job.result);
       });
-    } catch (err) { showError($("job-error"), err.message); finishJob(); }
+    } catch (err) { finishPendingJob(token); showError($("job-error"), err.message); finishJob(); }
   }
 
   async function startYoutubeJob() {
@@ -1075,13 +1078,15 @@
     showError($("job-error"), ""); updateRail();
     $("job-message").textContent = "Starting the YouTube download…";
     $("progress-section").scrollIntoView({ behavior: "smooth" });
+    const token = beginPendingJob("download", "");
     try {
       const res = await fetch("/api/youtube/fetch", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ url: state.youtubeLink.url, format: state.format,
-                               settings: apiSettings(), attribution: a }) });
+                               settings: apiSettings(), attribution: a, client_token: token }) });
       const data = await res.json();
       if (!data.ok) throw new Error(data.error);
+      finishPendingJob(token);
       clearTimeout(state.jobTimer); showCancel("cancel-job-btn", data.job_id); trackJob(data.job_id);
       pollJob(data.job_id, JOB_IDS, null, (job) => {
         finishJob();
@@ -1090,7 +1095,7 @@
         else if (job && job.status === "failed") showError($("yt-fetch-msg"), job.error || "The download did not finish.");
         else if (job && job.status === "cancelled") showError($("yt-fetch-msg"), "Download cancelled. Nothing was added.");
       });
-    } catch (err) { showError($("yt-fetch-msg"), err.message); finishJob(); }
+    } catch (err) { finishPendingJob(token); showError($("yt-fetch-msg"), err.message); finishJob(); }
   }
 
   /* ---------- results ---------- */
@@ -1306,18 +1311,127 @@
     if (!state.format) return;
     state.sets[state.format] = { clips: state.clips, shown: state.shown };
     persistSets();
+    syncRenders();
+  }
+
+  /* ---------- render manifest: which files the current clip sets actually use ---------- */
+  const RENDER_SYNC = { busy: false, again: false };
+  const VALID_TOKEN = t => typeof t === "string" && /^[0-9a-f]{32}$/.test(t);
+
+  // Filenames shown on the Short and Landscape cards right now (state.sets is already up to date).
+  function renderedFilesByFormat() {
+    const out = {};
+    ["vertical", "landscape"].forEach(f => {
+      out[f] = [];
+      const set = state.sets[f];
+      ((set && set.clips) || []).forEach(c => {
+        const name = c && c.rendered && c.rendered.filename;
+        if (name && !out[f].includes(name)) out[f].push(name);
+      });
+    });
+    return out;
+  }
+
+  function updateRecentRenderedBadge(uploadId, count) {
+    const li = Array.from(document.querySelectorAll("#recent-list .recent-item")).find(x => x.dataset.uploadId === uploadId);
+    if (!li) return;
+    let badges = li.querySelector(".recent-badges");
+    const chips = badges ? Array.from(badges.querySelectorAll(".chip")) : [];
+    let chip = chips.find(x => /^\d+ rendered$/.test(x.textContent));
+    if (!Number(count)) {
+      if (chip) chip.remove();
+      if (badges && !badges.childNodes.length) badges.remove();
+      return;
+    }
+    if (!badges) { badges = el("span", "recent-badges"); li.querySelector(".recent-main").append(badges); }
+    if (!chip) { chip = el("span", "chip"); badges.append(chip); }
+    chip.textContent = `${Number(count)} rendered`;
+  }
+
+  // Tell the server which rendered files the current clip sets use. It updates the manifest,
+  // deletes superseded files (unless the other format still uses them), and returns the true count.
+  async function syncRenders() {
+    if (RENDER_SYNC.busy) { RENDER_SYNC.again = true; return; }
+    RENDER_SYNC.busy = true;
+    try {
+      do {
+        RENDER_SYNC.again = false;
+        const up = state.upload;
+        if (!up || !up.upload_id || !state.format) break;
+        const uploadId = up.upload_id, formats = renderedFilesByFormat();
+        let data = null;
+        try {
+          const res = await fetch(`/api/uploads/${uploadId}/renders`, {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ formats }) });
+          data = await res.json();
+        } catch (e) { data = null; }
+        if (data && data.ok) updateRecentRenderedBadge(uploadId, data.rendered_clips);
+      } while (RENDER_SYNC.again);
+    } finally { RENDER_SYNC.busy = false; }
   }
 
   /* ---------- remember clip sets in this browser so a reload does not lose them ---------- */
   const SETS_PREFIX = "clipforge_sets_";
+  const PENDING_KEY = "clipforge_pending";
   const pendingRenders = {};                      // upload_id -> rendered[] from a job finished after a reload
   let trackedJobs = [];
   try { trackedJobs = JSON.parse(localStorage.getItem("clipforge_jobs") || "[]"); } catch (e) { trackedJobs = []; }
   if (!Array.isArray(trackedJobs)) trackedJobs = [];
-  trackedJobs = trackedJobs.filter(id => typeof id === "string" && /^[0-9a-f]{32}$/.test(id));
+  trackedJobs = trackedJobs.filter(VALID_TOKEN);
+
+  // POSTs that were sent but whose job ID has not been saved yet. The token is written
+  // to localStorage before the request leaves, so a reload at any point can still find the job.
+  let pendingJobs = [];
+  try { pendingJobs = JSON.parse(localStorage.getItem(PENDING_KEY) || "[]"); } catch (e) { pendingJobs = []; }
+  if (!Array.isArray(pendingJobs)) pendingJobs = [];
+  pendingJobs = pendingJobs.filter(p => p && VALID_TOKEN(p.token));
   function saveTrackedJobs() { try { localStorage.setItem("clipforge_jobs", JSON.stringify(trackedJobs.slice(-6))); } catch (e) {} }
+  function savePendingJobs() { try { localStorage.setItem(PENDING_KEY, JSON.stringify(pendingJobs.slice(-6))); } catch (e) {} }
   function trackJob(id) { if (id && !trackedJobs.includes(id)) { trackedJobs.push(id); saveTrackedJobs(); } }
   function untrackJob(id) { const n = trackedJobs.length; trackedJobs = trackedJobs.filter(x => x !== id); if (trackedJobs.length !== n) saveTrackedJobs(); }
+  function newJobToken() {
+    const bytes = new Uint8Array(16);
+    if (window.crypto && window.crypto.getRandomValues) window.crypto.getRandomValues(bytes);
+    else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+    return Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+  }
+  function beginPendingJob(kind, uploadId) {
+    const token = newJobToken();
+    pendingJobs.push({ token, kind: kind || "job", upload_id: uploadId || "", started: Date.now() });
+    savePendingJobs();
+    return token;
+  }
+  function finishPendingJob(token) {
+    const n = pendingJobs.length;
+    pendingJobs = pendingJobs.filter(p => p.token !== token);
+    if (pendingJobs.length !== n) savePendingJobs();
+  }
+
+  let pendingResolving = false;
+  async function resolvePendingJobs() {
+    if (pendingResolving || !pendingJobs.length) return;
+    pendingResolving = true;
+    try {
+      for (const entry of pendingJobs.slice()) {
+        if (!pendingJobs.some(p => p.token === entry.token)) continue;
+        let data = null;
+        try { data = await (await fetch("/api/jobs/by-token/" + entry.token)).json(); } catch (e) { continue; }
+        if (!data || !data.ok) {
+          // The POST may have been cut off by the reload before the server answered; keep
+          // looking briefly, then forget a request that never created a job.
+          if (Date.now() - Number(entry.started || 0) > 15000) finishPendingJob(entry.token);
+          continue;
+        }
+        const job = data.job;
+        if (!job || !job.id) continue;
+        finishPendingJob(entry.token);
+        if (["completed", "failed", "cancelled"].includes(job.status)) {
+          if (!trackedJobs.includes(job.id)) handleBackgroundFinished(job);
+        } else trackJob(job.id);
+      }
+    } finally { pendingResolving = false; }
+  }
 
   function persistSets() {
     if (!state.upload || !state.upload.upload_id) return;
@@ -1365,6 +1479,7 @@
     drawAll(); prepareSourcePreview(); updateResultFormatUI(); updateSavedAnalysisUI();
     msg("Restored your clips from this browser. Tick the permission checkbox below before rendering, regenerating or getting more clips.", "info");
     if (pendingRenders[uploadId]) { applyRenderedResults(uploadId, pendingRenders[uploadId]); delete pendingRenders[uploadId]; }
+    syncRenders();                                    // adopt old outputs into the manifest and prune superseded files
     // A render file may have been removed on disk since the last visit.
     const withFiles = state.clips.filter(c => c.rendered && c.rendered.url);
     if (withFiles.length) {
@@ -1602,17 +1717,20 @@
       }); updateBulk();
       if (state.upload && state.clips.some(c => c.rendered)) saveActiveSet();
     };
+    // Save the request token BEFORE sending, so a reload during the POST or render can still join this job.
+    const token = beginPendingJob("render", state.upload.upload_id);
     fetch("/api/render", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ upload_id: state.upload.upload_id, format: state.format, settings: apiSettings(),
-                             attribution: attribution(), clips }) })
+                             attribution: attribution(), clips, client_token: token }) })
       .then(r => r.json()).then(data => {
         if (!data.ok) throw new Error(data.error);
+        finishPendingJob(token);
         clearTimeout(state.jobTimer); showCancel("cancel-render-btn", data.job_id); trackJob(data.job_id);
         pollJob(data.job_id, RENDER_IDS, apply, (job) => {
           if (job) { apply(job); const w = (job.result.warnings || []).join(" "); if (w) msg(w, true); }
           done(); loadRecentVideos();          // keep the "N rendered" badges in the recent list current
         });
-      }).catch(err => { showError($("render-error"), err.message); done(); });
+      }).catch(err => { finishPendingJob(token); showError($("render-error"), err.message); done(); });
   }
 
   /* ---------- edit window ---------- */
@@ -2373,7 +2491,7 @@
         if (!d.ok) throw new Error(d.error);
         // Forget the restored clip sets too: their videos and rendered files no longer exist.
         try {
-          Object.keys(localStorage).filter(k => k.startsWith("clipforge_sets_") || k === "clipforge_jobs" || k === "clipforge_last_upload")
+          Object.keys(localStorage).filter(k => k.startsWith("clipforge_sets_") || k === "clipforge_jobs" || k === "clipforge_pending" || k === "clipforge_last_upload")
             .forEach(k => localStorage.removeItem(k));
         } catch (e) {}
         out.textContent = `Deleted ${d.removed} items, freed ${d.freed_mb} MB. Reloading…`; setTimeout(() => location.reload(), 1200);

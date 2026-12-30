@@ -95,6 +95,10 @@ Close the black window (or press Ctrl+C) to stop it.
    **Background behind the whole video** choice, so one clip can use a different fill from the rest. Moving the crop box in
    that mode switches the clip back to a crop (fixed or manual), and **Reset** restores the full blurred/black layout.
    If a render is cancelled part-way, clips that were already rendered before stay available; only the unfinished ones are discarded.
+   ClipForge keeps a small manifest per video of the rendered files your current Short and Landscape cards use. Rendering a clip
+   again replaces its old MP4, and when neither clip type uses a file any more it is removed automatically. The **N rendered**
+   badge in Recent videos counts those current files, so it matches the cards you can actually see. If a page reload interrupts the
+   moment a job starts, ClipForge finds that job again and attaches its result when it finishes.
    Use "Copy description" for a ready-made caption that credits the original creator.
 7. **Want both short and long clips?** After the first set appears, use the **Short clips · 9:16 / Long clips · 16:9**
    switch at the top of the results. Selecting the other type creates it from the same downloaded video using the

@@ -24,9 +24,10 @@ class JobCancelled(Exception):
     """Raised inside a running job when the user pressed Cancel."""
 
 
-def create_job(upload_id: str, options: dict, stages=None, kind="job") -> dict:
+def create_job(upload_id: str, options: dict, stages=None, kind="job", client_token=None) -> dict:
     job = {
         "id": uuid.uuid4().hex, "upload_id": upload_id, "options": options, "kind": kind,
+        "client_token": client_token,
         "status": "queued", "message": "Waiting to start...", "error": None, "cancel": False,
         "created": time.time(), "started": None, "result": {},
         "stages": [{"key": s[0], "label": s[1], "available": s[2],
@@ -50,6 +51,27 @@ def get_job(job_id: str):
     with _LOCK:
         job = _JOBS.get(job_id)
         return _snapshot(job) if job else None
+
+
+def find_by_token(token: str):
+    """Newest job created for a browser-generated request token, or None.
+
+    The browser saves the token before sending its request, so after a reload it
+    can still find the job even if the response with the job ID never arrived.
+    """
+    if not token:
+        return None
+    with _LOCK:
+        matches = [j for j in _JOBS.values() if j.get("client_token") == token]
+        if not matches:
+            return None
+        return _snapshot(max(matches, key=lambda j: j["created"]))
+
+
+def active_for_upload(upload_id: str) -> bool:
+    """True when this upload has any queued or running job (of any kind)."""
+    with _LOCK:
+        return any(j["upload_id"] == upload_id and j["status"] not in FINISHED for j in _JOBS.values())
 
 
 def _overall(job):

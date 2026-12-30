@@ -129,7 +129,10 @@ def normalize_video(video, min_views=100_000):
     stats = video.get("statistics") or {}
     content = video.get("contentDetails") or {}
     status = video.get("status") or {}
-    if content.get("license") != CC_LICENSE:
+    # YouTube Data API v3 reports the licence in status.license ("creativeCommon"
+    # or "youtube"), NOT in contentDetails. contentDetails only holds duration,
+    # caption flag and similar technical fields.
+    if status.get("license") != CC_LICENSE:
         return None
     if snippet.get("liveBroadcastContent") not in (None, "none"):
         return None

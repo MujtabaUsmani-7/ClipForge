@@ -273,8 +273,9 @@ def main():
                             "liveBroadcastContent": live, "publishedAt": "2026-01-02T00:00:00Z",
                             "thumbnails": {"high": {"url": "https://i.ytimg.com/vi/x/hq.jpg"}}},
                 "statistics": {"viewCount": str(views), "likeCount": "12", "commentCount": "3"},
-                "contentDetails": {"license": lic, "duration": dur, "caption": "true"},
-                "status": {"privacyStatus": "public", "embeddable": True},
+                # Real API shape: the licence lives in status.license, not contentDetails.
+                "contentDetails": {"duration": dur, "caption": "true"},
+                "status": {"privacyStatus": "public", "embeddable": True, "license": lic},
             }
 
         good_hi = video("abcdefghijk", 2_500_000, dur="PT8M")

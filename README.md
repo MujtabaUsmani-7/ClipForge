@@ -376,7 +376,15 @@ All six tools live in the **Views Engine** category, next to the CC finder.
   Subscribers-by-format and watch hours need YouTube Analytics (`yt-analytics.readonly`), which the
   app requests when you connect/reconnect YouTube; without that scope the tracker says so and falls
   back to estimated Shorts views and views-by-format. Shorts views are views of uploads up to 60
-  seconds long in the last 90 days. The tracker is informational; YouTube makes the final decision.
+  seconds long in the last 90 days, and are labelled "rough estimate" until Analytics is connected
+  (YouTube counts only engaged views from public Shorts towards eligibility).
+  The watch-hours card shows a "Reconnect YouTube" button that opens the YouTube connect flow instead
+  of sending people to Settings.
+  With a goal date set, the tracker also turns it into a daily target, e.g.
+  "You need ~123 to go a day to hit this."
+  The Views Engine section intro states the order: 1. Find a clip, 2. Add commentary,
+  3. Name the episode, 4. Publish.
+  The tracker is informational; YouTube makes the final decision.
 
 ## E. How scoring works (honest summary)
 Each suggested clip gets a 0-100 "AI Estimated Highlight" score: speech content 30%, opening hook 14%,

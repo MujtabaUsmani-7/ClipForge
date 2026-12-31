@@ -1,4 +1,4 @@
-:root{--bg:#0B0D12;--card:#151922;--card2:#1c2130;--primary:#7357FF;--secondary:#24C8B5;--text:#fff;--muted:#BBC3D1;--danger:#ff6b6b;--radius:18px}
+:root{--bg:#0B0D12;--card:#151922;--card2:#1c2130;--primary:#7357FF;--secondary:#24C8B5;--text:#fff;--muted:#D5DEEB;--danger:#ff6b6b;--radius:18px}
 *{box-sizing:border-box}
 html{scroll-behavior:smooth}
 body{margin:0;background:radial-gradient(900px 400px at 50% -100px,#2a1f66 0%,transparent 70%),var(--bg);color:var(--text);font-family:Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;line-height:1.55}
@@ -488,6 +488,7 @@ body.category-cc .action-bar{display:none}
 .mon-goal-top strong{color:#fff}
 .mon-goal .progress{margin:7px 0 4px}
 .mon-goal-note{margin:0;color:var(--muted);font-size:.78rem;line-height:1.4}
+.mon-reconnect{display:inline-block;margin-top:6px;color:var(--primary);font-size:.78rem;text-decoration:underline}
 .mon-goal.met{border-color:#24c8b566}
 .mon-goal-row{display:flex;align-items:flex-end;gap:10px;flex-wrap:wrap;margin-top:12px}
 .mon-goal-row .field{margin:0;min-width:160px}

@@ -742,6 +742,15 @@
         note = `${need} to go` + (g.note ? " · " + g.note : "");
       }
       card.append(el("p", "mon-goal-note", note));
+      if (g.key === "watch_hours" && !g.available) {
+        // The watch-hours card points to the YouTube connect flow instead of Settings.
+        const link = el("a", "mon-reconnect");
+        link.href = "/oauth/youtube/start";
+        link.textContent = "Reconnect YouTube";
+        link.target = "_blank";
+        link.rel = "noopener";
+        card.append(link);
+      }
       goals.append(card);
     });
     // Bar context: current thresholds, or the upcoming new-applicant bar.
@@ -758,6 +767,16 @@
     const dateInput = $("mon-goal-date");
     if (document.activeElement !== dateInput) dateInput.value = d.goal_date || "";
     $("mon-days").textContent = d.goal_date ? (d.days_note || "") : "Pick a goal date to see days left.";
+    // Turn the goal date into a daily target: how many to go per day to hit it.
+    const daily = $("mon-daily");
+    if (daily) { daily.replaceChildren(); daily.hidden = true; }
+    if (d.goal_days_left && d.goal_days_left > 0) {
+      const gap = (d.goals || []).find(x => x.available && !x.met && typeof x.needed === "number" && x.needed > 0);
+      if (gap) {
+        const perDay = Math.max(1, Math.ceil(gap.needed / d.goal_days_left));
+        if (daily) { daily.append(el("p", "", `You need ~${perDay} to go a day to hit this.`)); daily.hidden = false; }
+      }
+    }
     $("mon-formats-title").textContent = d.formats_title || "Which formats bring in the most subscribers";
     $("mon-formats-note").textContent = d.formats_note || "";
     const fmtBox = $("mon-formats"); fmtBox.replaceChildren();

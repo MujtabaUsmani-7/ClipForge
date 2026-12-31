@@ -742,7 +742,7 @@ def _fetch_monetisation_data():
                     and published is not None and published.date() >= cutoff):
                 shorts_views += int(v.get("view_count") or 0)
         shorts_estimate = True
-        shorts_note = "Estimated from lifetime views of your Shorts uploaded in the last 90 days."
+        shorts_note = "Rough estimate from lifetime views of your Shorts uploaded in the last 90 days; YouTube counts only engaged views from public Shorts towards eligibility."
         if analytics_rows is not None:
             # Analytics rows cover the last 365 days, so this remains an estimate
             # unless a 90-day report was requested below.
@@ -769,7 +769,7 @@ def _fetch_monetisation_data():
                     and published is not None and published.date() >= cutoff):
                 shorts_views += int(v.get("view_count") or 0)
         shorts_estimate = True
-        shorts_note = "Estimate from lifetime views of Shorts uploaded in the last 90 days; exact Shorts views need YouTube Analytics."
+        shorts_note = "Rough estimate from lifetime views of Shorts uploaded in the last 90 days; exact Shorts views need YouTube Analytics."
     shorts_target = active_goals["shorts_views"]
     goals.append({
         "key": "shorts_views", "label": "Shorts views (last 90 days)", "current": int(shorts_views),
@@ -793,7 +793,7 @@ def _fetch_monetisation_data():
             "key": "watch_hours", "label": "Public watch hours (last 365 days)", "current": None,
             "target": active_goals["watch_hours"], "needed": None, "met": False, "available": False,
             "estimate": False,
-            "note": ("Reconnect YouTube in Settings and accept analytics access to track watch hours."
+            "note": ("Reconnect YouTube with analytics access to track watch hours."
                      if not has_analytics else f"Analytics could not be read: {analytics_error[:160]}"),
         })
 

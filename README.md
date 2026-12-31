@@ -78,7 +78,7 @@ Close the black window (or press Ctrl+C) to stop it.
    the Views Engine tools (the **Views Engine** link in the top menu does the same). Pick a topic and
    filters (for example 500K+ views, last 90 days), choose **Rising now** or **Most viewed**, press
    **Find rising CC videos**, then **Use as source** on a result. The video link, creator, title and
-   Creative Commons licence are filled in for you, and each result card includes three hooks, an
+   Creative Commons licence are filled in for you, and each result card includes an
    updated caption and description you can copy. Review the credit, tick the permission box
    yourself, then **Download and create clips**, render, and press **Publish to YouTube** on the
    rendered clip. **Use as source** switches back to **Make Your Clips** with the chosen video in
@@ -288,11 +288,11 @@ reports what YouTube's API says at search time and adds licence wording to the s
 description - it cannot verify the actual rights. Check the video page and licence yourself before
 publishing, and keep the credit and disclaimer.
 
-**Risk check on results.** Each result card shows a risk label: **Likely original**, **Check
+**Risk check on results.** Each result card shows a risk label: **No warning found (not verified)**, **Check
 carefully** or **High risk**. High risk is flagged for titles/descriptions that look like cartoons,
 anime, film, TV series, sports, music videos, "full episode" titles or compilations; such results
 are blocked from Auto Create (the create request is refused and says why). The labels are
-warnings only - a "Likely original" result still needs checking.
+warnings only - a "No warning found (not verified)" result still needs checking. Company adverts/promos and very high view-to-subscriber ratios are also flagged as "Check carefully", and suspicious ratios are not used to inflate the rising score.
 
 ## D6. Views Engine: what each tool does (and its limits)
 All six tools live in the **Views Engine** category, next to the CC finder.
@@ -308,8 +308,7 @@ All six tools live in the **Views Engine** category, next to the CC finder.
   public counts, not YouTube Analytics retention or impressions.
 * **Hook generator** - three opening lines for the first two seconds of each clip: a question, a
   bold claim, and a "watch what happens at the end" line, each with a one-line delivery tip. They
-  are built from the video title and can be copied; `/api/views/hooks` generates them for any title.
-  They are templates, not tested viral hooks, and may read awkwardly for unusual titles.
+  are grounded in transcript/frame evidence when that evidence exists and are hidden when there is not enough information. `/api/views/hooks` returns hooks only when transcript/frame evidence is supplied (it never invents hooks from the raw title).
 * **Commentary studio** - pick a video and the studio shows a suggested five-part, ~30 second
   script (hook, setup, your take, payoff, call to action) to rewrite in your own words, then records
   a voiceover (microphone) or facecam reaction (camera + microphone) with the browser's
@@ -325,7 +324,7 @@ All six tools live in the **Views Engine** category, next to the CC finder.
   1. **Analyse** - transcribes the speech (reusing saved analysis when available), picks a 20-40
      second sentence-bounded window and samples up to 8 key frames, describing only measurable
      computer-vision facts (faces detected, brightness, colour tone).
-  2. **Script** - writes three hooks and a 20-40 second commentary script using only the transcript
+  2. **Script** - writes up to three hooks (or none when there is not enough information) and a 20-40 second commentary script using only the transcript
      and those frame observations, adding analysis/interpretation rather than just describing. If
      the optional AI provider is configured it is asked with a strict "do not invent facts" prompt;
      otherwise a deterministic local template quotes the transcript and reports the frame
@@ -339,7 +338,7 @@ All six tools live in the **Views Engine** category, next to the CC finder.
      trims to fit, and burns in word-timed captions.
   5. **Metadata** - writes a title, description, CC BY credit with creator name and the original
      video link, plus the disclaimer. Edits keep those required parts.
-  The review screen shows the preview video, the three hooks, an editable script, an "own opinion"
+  The review screen shows the preview video, the hooks (when available), an editable script, an "own opinion"
   field (appended to the script), voice controls to regenerate the AI voice or re-record, editable
   title/description, and an **Approve** button. Editing the script, voice or metadata resets
   approval and requires a fresh preview before approving again. **Publish to YouTube** is unlocked
@@ -406,13 +405,13 @@ stunned silence), conflict/callouts, bold claims and hot takes, high-stakes bets
 clutch skill, quick fails, wholesome moments, storytime openers, chat interaction and collab chemistry. The best
 matching type is shown on each clip card as a tag such as **Big reaction** or **Instant karma**.
 
-Laughter/applause detection is a simple heuristic. Word lists for hooks and emotion work for English only; other
+Laughter/applause detection is a simple heuristic. Word lists for emotion/hook text work for English only; other
 languages rely on structure and audio. The optional viral AI receives the same hook list and names the strongest
 hook for each clip.
 
 When the optional viral AI is on, the card label changes to **AI Viral Potential** and the score becomes
 65% AI estimate + 35% local score. The bars show the AI viral estimate beside the local signals. The AI can
-rank candidates differently, name the hook type, and write titles/hooks, but it cannot see real
+rank candidates differently, name the hook type, and write titles, but it cannot see real
 audience-retention data.
 
 ## E2. How speaker tracking works (honest summary)
@@ -449,13 +448,13 @@ the original file is always the most reliable option. The optional YouTube accou
 can read search results. The Creative Commons finder only reports YouTube's licence flag - it is not legal advice
 and cannot guarantee that a video, or every piece of media inside it, is free to reuse.
 
-Views Engine limits: the rising score is a heuristic from public counts; hooks and commentary
+Views Engine limits: the rising score is a heuristic from public counts; suspicious view/subscriber ratios are flagged and capped for ranking; commentary
 scripts are templates, not tested viral content; the Originality meter cannot verify self-declared
 edits, text or comparisons and is not a legal or YouTube policy decision; the Monetisation tracker
 needs a connected YouTube account, and subscriber-by-format/watch-hour figures need the analytics
 permission (without it the fallback values are clearly labelled estimates). Commentary recordings
 and series settings are stored locally under `views/` and follow the 24-hour cleanup for recordings.
-Auto Create session scratch files follow the same cleanup. Auto Create limits: scripts and hooks are
+Auto Create session scratch files follow the same cleanup. Auto Create limits: scripts are
 only as grounded as the transcript and the basic frame observations; the local template is
 formulaic; Windows-only built-in voices are the only TTS option, so on other systems record your own
 voice; TTS word timing is proportional per phrase rather than forced alignment; and no real YouTube

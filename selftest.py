@@ -308,8 +308,8 @@ def main():
             if yd.normalize_video(live) is not None:
                 raise RuntimeError("a live broadcast passed the filter")
             good_item = yd.normalize_video(good_hi)
-            if good_item is None or good_item.get("risk") != "Likely original":
-                raise RuntimeError(f"a normal CC video should be labelled 'Likely original': {good_item and good_item.get('risk')}")
+            if good_item is None or good_item.get("risk") != "No warning found (not verified)":
+                raise RuntimeError(f"a normal CC video should be labelled 'No warning found (not verified)': {good_item and good_item.get('risk')}")
             cart_item = yd.normalize_video(cartoon)
             if cart_item is None or cart_item.get("risk") != "High risk" or "cartoon" not in (cart_item.get("risk_reason") or ""):
                 raise RuntimeError(f"cartoon was not flagged as High risk: {cart_item and cart_item.get('risk')}")
@@ -317,6 +317,10 @@ def main():
             clip_item = yd.normalize_video(clip)
             if clip_item is None or clip_item.get("risk") != "Check carefully":
                 raise RuntimeError(f"a clip title should be Check carefully: {clip_item and clip_item.get('risk')}")
+            promo = video("ppppppppppp", 400_000, title="Acme Product Promo")
+            promo_item = yd.normalize_video(promo)
+            if promo_item is None or promo_item.get("risk") != "Check carefully" or "advert/promo" not in (promo_item.get("risk_reason") or ""):
+                raise RuntimeError(f"promo was not flagged as Check carefully: {promo_item and promo_item.get('risk')} {promo_item and promo_item.get('risk_reason')}")
             if yd._iso_duration_seconds("PT1H2M3S") != 3723 or yd._iso_duration_seconds("PT45S") != 45:
                 raise RuntimeError("ISO-8601 duration parsing is wrong")
 
@@ -476,8 +480,10 @@ def main():
                 if res["sort"] != "rising" or res["items"][0]["video_id"] != "sssssssssss":
                     raise RuntimeError(f"search did not rank the fresh small video first: {res.get('sort')} {[x['video_id'] for x in res['items']]}")
                 top = res["items"][0]
-                if top.get("rise_score") is None or len(top.get("hooks") or []) != 3:
-                    raise RuntimeError("search results are missing rising metrics or hooks")
+                if top.get("rise_score") is None:
+                    raise RuntimeError("search results are missing rising metrics")
+                if top.get("hooks"):
+                    raise RuntimeError(f"discover hooks should be hidden without transcript/frames: {top.get('hooks')}")
                 if not any(c[0] == "channels" for c in calls) or ("UC" + "new" * 8) not in str(dict(calls)["channels"].get("id")):
                     raise RuntimeError(f"channel sizes were not requested in one batch: {calls}")
                 if [c[0] for c in calls] != ["search", "videos", "channels"]:
@@ -494,14 +500,56 @@ def main():
                 yd.auth_mode, yd._api_get = saved_yd
                 yd.clear_cache()
 
-            # ----- Hook generator: three styles for the first two seconds.
-            hooks = ve.generate_hooks("Why This Camera Failed", "Retro Lab")
+            # ----- Rising/risk/hooks: rank, flag ratios/promos, hooks from transcript+frames only.
+            now = dt.datetime(2026, 6, 1, tzinfo=dt.timezone.utc)
+            items = [
+                {"id": "old_evergreen", "title": "Old evergreen", "view_count": 900000, "published_at": "2024-01-01T00:00:00Z", "channel_id": "c1"},
+                {"id": "fresh_fast", "title": "Fresh fast", "view_count": 120000, "published_at": "2026-05-30T00:00:00Z", "channel_id": "c1"},
+                {"id": "slow_new", "title": "Slow new", "view_count": 900, "published_at": "2026-05-31T00:00:00Z", "channel_id": "c1"},
+            ]
+            channels = {"c1": {"subscriber_count": 100000}}
+            for it in items:
+                ve.enrich_item(it, channels.get(it.get("channel_id")), now=now.timestamp())
+            ranked = sorted(items, key=lambda x: x.get("rise_score") or 0, reverse=True)
+            top = ranked[0]
+            if top["id"] != "fresh_fast":
+                raise RuntimeError(f"expected fresh_fast to rank first, got {top['id']}")
+            if top.get("rise_score") is None:
+                raise RuntimeError("search results are missing rising metrics")
+            if top.get("hooks"):
+                raise RuntimeError(f"discover hooks should be hidden without transcript/frames: {top.get('hooks')}")
+            if ranked[-1]["id"] != "old_evergreen":
+                raise RuntimeError("freshness weighting failed: old evergreen should rank last")
+            risk = ve.classify_risk("Funny cartoon compilation")
+            if risk.get("label") != "High risk":
+                raise RuntimeError(f"cartoon should be High risk: {risk}")
+            if ve.classify_risk("My original park video").get("label") != "No warning found (not verified)":
+                raise RuntimeError("plain title should be No warning found (not verified)")
+            promo_risk = ve.classify_risk("Acme Product Promo")
+            if promo_risk.get("label") != "Check carefully":
+                raise RuntimeError(f"promo should be Check carefully: {promo_risk}")
+            big = {"title": "viral", "view_count": 5000000, "published_at": "2026-05-30T00:00:00Z"}
+            ve.enrich_item(big, {"subscriber_count": 100}, now=now.timestamp())
+            if not big.get("views_per_sub_label") or "channel subs" not in big["views_per_sub_label"]:
+                raise RuntimeError(f"relative audience metric missing: {big.get('views_per_sub_label')}")
+            if big.get("risk") != "Check carefully" or not big.get("ratio_suspicious"):
+                raise RuntimeError(f"very high view/sub ratio should be flagged: {big.get('risk')} {big.get('ratio_warning')}")
+            normal = {"title": "normal", "view_count": 5000000, "published_at": "2026-05-30T00:00:00Z"}
+            ve.enrich_item(normal, {"subscriber_count": 500000}, now=now.timestamp())
+            if big.get("rise_score", 999) > normal.get("rise_score", 0) + 0.05:
+                raise RuntimeError(f"suspicious ratio inflated rising score: {big.get('rise_score')} > {normal.get('rise_score')}")
+            # Hooks: never from raw title; only from transcript/frames.
+            no_evidence = ve.generate_hooks("Why This Camera Failed", "Retro Lab")
+            if no_evidence:
+                raise RuntimeError(f"hooks must not be generated from raw title alone: {no_evidence}")
+            hooks = ve.generate_hooks(transcript="the camera shutter jammed before the shot", frame_note="close-up of a broken camera")
             if [h["style"] for h in hooks] != ["question", "claim", "watch"] or any(h["seconds"] != 2 for h in hooks):
                 raise RuntimeError(f"hooks have the wrong shape: {hooks}")
-            if "Why This Camera Failed" not in hooks[0]["text"] or "?" not in hooks[0]["text"]:
-                raise RuntimeError(f"question hook is wrong: {hooks[0]}")
-            if "end" not in hooks[2]["text"].lower() or "Camera Failed" not in hooks[1]["text"]:
-                raise RuntimeError(f"watch/claim hook is wrong: {hooks[2]} / {hooks[1]}")
+            joined = " ".join(h["text"].lower() for h in hooks)
+            if "why this camera failed" in joined:
+                raise RuntimeError(f"hook must not insert raw title: {hooks}")
+            if "camera shutter jammed" not in joined and "broken camera" not in joined:
+                raise RuntimeError(f"hooks not grounded in transcript/frames: {hooks}")
             script = ve.suggested_script({"title": "Why This Camera Failed", "channel": "Retro Lab", "hooks": hooks})
             if len(script["sections"]) != 5 or "rewrite" not in script["note"].lower() or hooks[2]["text"] not in script["full_text"]:
                 raise RuntimeError(f"suggested commentary script is incomplete: {script}")

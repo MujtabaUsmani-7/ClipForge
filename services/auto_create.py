@@ -442,40 +442,36 @@ def _safe_subject(title: str) -> str:
     return text or "this clip"
 
 
-def _local_hooks(q1: str, title: str) -> list:
-    short = _trim_quote(q1, 6)
-    subject = _safe_subject(title)
-    if short:
-        return [
-            {"style": "question", "label": "Question", "seconds": 2,
-             "text": f"What is really going on with “{short}”?",
-             "tip": "Say it in the first two seconds and put it on screen."},
-            {"style": "claim", "label": "Bold claim", "seconds": 2,
-             "text": f"“{short}” says more than it first seems.",
-             "tip": "Deliver it flat and confident — no long intro before it."},
-            {"style": "watch", "label": "Watch the end", "seconds": 2,
-             "text": f"Watch how “{short}” lines up with the picture.",
-             "tip": "Cut straight into the moment after this line."},
-        ]
-    return [
+def _local_hooks(q1: str, frame_note: str = "") -> list:
+    short = _trim_quote(q1, 8)
+    frame = _trim_quote(frame_note, 8)
+    # Hooks must come from transcript/frames, never the raw title. Hide when there's no evidence.
+    if not short and not frame:
+        return []
+    subject = short or frame
+    hooks = [
         {"style": "question", "label": "Question", "seconds": 2,
-         "text": f"What is really going on in {_trim_quote(subject, 7)}?",
+         "text": f'What is really going on when "{subject}"?',
          "tip": "Say it in the first two seconds and put it on screen."},
         {"style": "claim", "label": "Bold claim", "seconds": 2,
-         "text": f"{_trim_quote(subject, 7)} says more than it first seems.",
-         "tip": "Deliver it flat and confident — no long intro before it."},
+         "text": f'"{subject}" matters more than it first seems.',
+         "tip": "Deliver it flat and confident ? no long intro before it."},
         {"style": "watch", "label": "Watch the end", "seconds": 2,
-         "text": f"Watch how {_trim_quote(subject, 7)} lines up with the picture.",
+         "text": f'Watch how "{subject}" plays out in this moment.',
          "tip": "Cut straight into the moment after this line."},
     ]
+    if short and frame and short.lower() != frame.lower():
+        hooks[2]["text"] = f'Watch how "{short}" lines up with what you see.'
+    return hooks
 
 
 def _local_script(structure_index: int, hooks: list, q1: str, q2: str, frame_short: str) -> str:
     structure = STRUCTURES[structure_index]
+    has_hooks = isinstance(hooks, list) and len(hooks) >= 3
     blocks = {
-        "hook_question": hooks[0]["text"],
-        "hook_claim": hooks[1]["text"],
-        "hook_watch": hooks[2]["text"],
+        "hook_question": hooks[0]["text"] if has_hooks else "",
+        "hook_claim": hooks[1]["text"] if has_hooks else "",
+        "hook_watch": hooks[2]["text"] if has_hooks else "",
         "quote1": (f"The clip puts it plainly: “{q1}”" if q1
                    else "The clip makes its point quickly, without a long setup."),
         "frame": f"The visuals back that up: {frame_short}.",
@@ -508,18 +504,22 @@ def _validate_script_payload(raw: dict, structure_name: str):
     if not isinstance(raw, dict):
         raise AutoCreateError("The AI answer was not a script object.")
     hooks_raw = raw.get("hooks")
-    if not isinstance(hooks_raw, list) or len(hooks_raw) != 3:
-        raise AutoCreateError("The AI answer did not include exactly three hooks.")
+    if hooks_raw is None:
+        hooks_raw = []
+    if not isinstance(hooks_raw, list) or len(hooks_raw) not in (0, 3):
+        raise AutoCreateError("The AI answer did not include valid hooks.")
     hooks = []
     for i, h in enumerate(hooks_raw):
         if not isinstance(h, dict):
             raise AutoCreateError("An AI hook was malformed.")
         text = _clean(h.get("text"), 160)
         if not text:
-            raise AutoCreateError("An AI hook was empty.")
+            continue
         hooks.append({"style": str(h.get("style") or ["question", "claim", "watch"][i]),
                       "label": str(h.get("label") or ["Question", "Bold claim", "Watch the end"][i])[:40],
                       "seconds": 2, "text": text, "tip": _clean(h.get("tip"), 160) or "Say it in the first two seconds."})
+    if 0 < len(hooks) < 3:
+        hooks = []  # incomplete = hide rather than show broken hooks
     script = _clean(raw.get("script"), MAX_SCRIPT_CHARS)
     if _word_count(script) < 45:
         raise AutoCreateError("The AI script was too short for 20-40 seconds.")
@@ -542,7 +542,7 @@ def _ai_script(analysis: dict, structure: dict) -> dict:
         "products, quotes or backstory that are not in that material. You MAY add analysis, "
         "interpretation and an opinion about what is shown, but must not present new facts. "
         "Do not just describe the clip: explain what makes the moment work. Return ONLY valid JSON "
-        "with keys hooks (exactly 3 objects: label, text, tip; each hook <= 14 words for the first "
+        "with keys hooks (an array of 0 or 3 objects: label, text, tip; each hook <= 14 words for the first "
         "two seconds), script (60-95 spoken words, about 25-38 seconds at 150 wpm) and "
         "structure_used. No markdown fences."
     )
@@ -550,7 +550,7 @@ def _ai_script(analysis: dict, structure: dict) -> dict:
         f"Required structure: {structure['name']}\n\n"
         f"TRANSCRIPT (verbatim, within the selected window):\n{transcript}\n\n"
         f"FRAME OBSERVATIONS (computer-vision facts only):\n{frames}\n\n"
-        "Write the three hooks and the commentary script now. The script must follow the required "
+        "Write the hooks (or [] if not enough information) and the commentary script now. Never use the source title as a hook. The script must follow the required "
         "structure, include analysis/context (not just description), and stay strictly grounded."
     )
     reply = ai_clips._chat(cfg, system, user, timeout=120)
@@ -977,7 +977,7 @@ def _step_script(sid: str) -> str:
     idx = hashlib.sha1(seed.encode("utf-8")).digest()[0] % len(STRUCTURES)
     structure = STRUCTURES[idx]
     q1, q2 = _pick_quotes(analysis.get("sentences") or [])
-    local_hooks = _local_hooks(q1, session.get("source_title") or "")
+    local_hooks = _local_hooks(q1, analysis.get("frames_short") or "")
     local_text = _local_script(idx, local_hooks, q1, q2, analysis.get("frames_short") or "the sampled frames")
     hooks, text, source, note = local_hooks, local_text, "local", ""
     cfg = ai_clips.get_config()

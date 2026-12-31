@@ -492,9 +492,10 @@
     if (metricParts.length) body.append(el("p", "discover-metrics", metricParts.join(" · ")));
 
     const chips = el("div", "discover-chips");
-    chips.append(el("span", "chip cc", "Creative Commons · YouTube verified"));
+    chips.append(el("span", "chip cc", "Marked CC by uploader"));
     if (item.risk) {
-      const riskCls = item.risk === "High risk" ? "chip risk-high" : "chip risk-check";
+      const riskCls = item.risk === "High risk" ? "chip risk-high"
+        : (item.risk === "Check carefully" ? "chip risk-check" : "chip risk-none");
       const riskChip = el("span", riskCls, item.risk);
       if (item.risk_reason) riskChip.title = item.risk_reason;
       chips.append(riskChip);
@@ -595,7 +596,7 @@
       const n = state.discover.items.length;
       const how = data.sort === "views" ? "ranked by total views" : "ranked by rising score (views/hour, channel size and freshness)";
       const note = data.channel_note ? " " + data.channel_note : "";
-      discoverMsg(n ? `Found ${n} Creative Commons video${n === 1 ? "" : "s"} with ${data.min_views_label || "the chosen views"}, ${how}. Each card includes hooks, an updated caption and description; open Commentary studio on one to record your take.${note}`
+      discoverMsg(n ? `Found ${n} Creative Commons video${n === 1 ? "" : "s"} with ${data.min_views_label || "the chosen views"}, ${how}. Each card includes an updated caption and description; open Commentary studio on one to record your take.${note}`
         : "No Creative Commons videos matched those filters. Try a different topic, a wider time window or a lower minimum view count." +
           (data.channel_note ? " " + data.channel_note : ""), !n);
     } catch (err) {
@@ -716,13 +717,13 @@
     st.textContent = `Channel: ${d.channel.title} · ${d.source}`;
     body.hidden = false;
     const goals = $("mon-goals"); goals.replaceChildren();
-    // Next nearer goal (e.g. "next: 100 subscribers") so a small channel sees a reachable step.
+    // Next nearer goal (a short pointer; the goal cards below show the full detail).
     const next = $("mon-next");
     if (next) { next.replaceChildren(); next.hidden = true; }
     if (d.next_milestone) {
       const nm = d.next_milestone;
-      const need = (typeof nm.needed === "number") ? nm.needed : "your subscriber count";
-      const p = el("p", "mon-next-line", `Next: ${need} to reach ${nm.target} — ${nm.label}`);
+      const need = (typeof nm.needed === "number") ? nm.needed : "more subscribers";
+      const p = el("p", "mon-next-line", `Next milestone: ${need} to reach ${nm.label}.`);
       next.append(p); next.hidden = false;
     }
     (d.goals || []).forEach(g => {
@@ -769,7 +770,10 @@
       } else barNote.textContent = "";
     }
     const elig = $("mon-eligibility");
-    elig.textContent = d.eligibility_note || "";
+    // Avoid repeating the same "X to go" numbers the goal cards already show.
+    const showElig = d.eligible === true || d.eligible === null || !(d.goals || []).length;
+    elig.textContent = showElig ? (d.eligibility_note || "") : "";
+    elig.hidden = !showElig || !d.eligibility_note;
     const dateInput = $("mon-goal-date");
     if (document.activeElement !== dateInput) dateInput.value = d.goal_date || "";
     $("mon-days").textContent = d.goal_date ? (d.days_note || "") : "Pick a goal date to see days left.";
@@ -1400,8 +1404,8 @@
 
     const hooksBox = $("auto-hooks");
     hooksBox.replaceChildren();
-    if (Array.isArray(d.hooks) && d.hooks.length) hookRows(d.hooks, hooksBox);
-    else hooksBox.append(el("p", "muted small", "No hooks yet."));
+    if (Array.isArray(d.hooks) && d.hooks.length) { hookRows(d.hooks, hooksBox); hooksBox.hidden = false; }
+    else { hooksBox.hidden = true; }
 
     const scriptTa = $("auto-script");
     if (d.script && changed && !v.autoScriptDirty && scriptTa.value !== (d.script.text || "")) scriptTa.value = d.script.text || "";

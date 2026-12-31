@@ -391,13 +391,14 @@ def discover():
 # ------------------------------------------------------------------ Views Engine
 @app.route("/api/views/hooks", methods=["GET"])
 def views_hooks():
-    """Three two-second opening lines for any title (works for uploads too, not only CC videos)."""
-    title = str(request.args.get("title") or "").strip()
-    if not title:
-        return error("Enter a clip title or topic first.")
+    """Three two-second opening lines grounded in transcript/frames (never the raw title)."""
+    transcript = str(request.args.get("transcript") or request.args.get("quote") or "").strip()
+    frame_note = str(request.args.get("frame_note") or request.args.get("frame") or "").strip()
     channel = str(request.args.get("channel") or "").strip()
+    title = str(request.args.get("title") or "").strip()
     item = {"title": title[:180], "channel": channel[:100]}
-    return jsonify({"ok": True, "hooks": views_engine.generate_hooks(title, channel), "item": item})
+    hooks = views_engine.generate_hooks(title=title, channel=channel, transcript=transcript, frame_note=frame_note)
+    return jsonify({"ok": True, "hooks": hooks, "item": item, "enough_info": bool(hooks)})
 
 
 @app.route("/api/views/script", methods=["GET"])

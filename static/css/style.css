@@ -55,6 +55,7 @@ input:focus,select:focus{border-color:var(--primary)}
 .chip{display:inline-block;background:var(--card2);padding:4px 12px;border-radius:99px;font-size:.82rem;color:var(--secondary)}
 .chip.risk-high{background:#ff5d6c33;border-color:#ff5d6c66;color:#ffb3ba}
 .chip.risk-check{background:#f0b42933;border-color:#f0b42966;color:#ffd98a}
+.chip.risk-none{background:#ffffff10;border-color:#ffffff22;color:var(--muted)}
 .settings{display:grid;grid-template-columns:1fr 1fr;gap:20px}
 .field label,.field>label{display:block;color:var(--muted);font-size:.88rem;margin-bottom:8px}
 .field.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
@@ -405,9 +406,10 @@ body.job-active .action-bar{display:none}
 /* ---------- Creative Commons discovery ---------- */
 .section-sub{color:var(--muted);max-width:780px;margin:-6px 0 18px}
 .discover-card{padding:22px}
-.discover-controls{display:grid;grid-template-columns:minmax(0,2.2fr) repeat(3,minmax(0,1fr)) auto;gap:12px;align-items:end}
+.discover-controls{display:grid;grid-template-columns:minmax(220px,2fr) repeat(3,minmax(150px,1fr)) auto;gap:12px;align-items:end}
 .discover-controls .field{min-width:0;margin:0}
 .discover-controls .field label{white-space:nowrap}
+.discover-controls select{min-width:0;width:100%}
 .discover-go-field{display:flex;flex-direction:column}
 .discover-status-row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:12px}
 .discover-status-row p{margin:0}
@@ -462,7 +464,7 @@ body.category-cc .action-bar{display:none}
 #discover .section-sub{max-width:780px}
 .rising-help{margin:12px 0 0;line-height:1.55}
 .rising-help strong{color:#fff}
-.discover-controls{grid-template-columns:minmax(0,1.9fr) repeat(4,minmax(0,1fr)) auto}
+.discover-controls{grid-template-columns:minmax(220px,1.8fr) repeat(4,minmax(150px,1fr)) auto}
 .discover-badge.discover-rise{top:8px;bottom:auto;left:8px;background:#0f7f75e6;color:#eafffb}
 .discover-thumb .discover-views{bottom:8px}
 .discover-metrics{margin:0;color:#cfd6e4;font-size:.82rem;overflow-wrap:anywhere}

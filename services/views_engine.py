@@ -101,7 +101,9 @@ def _age_label(seconds):
 # "full episode" titles or compilations are flagged as "High risk".
 RISK_HIGH_TERMS = ("cartoon", "anime", "film", "tv", "series", "sports", "match",
                    "music video", "full episode", "compilation")
-RISK_CHECK_TERMS = ("clip", "snippet", "excerpt", "part", "recap", "episode")
+RISK_CHECK_TERMS = ("clip", "snippet", "excerpt", "part", "recap", "episode",
+                    "ad", "advert", "advertisement", "promo", "promotion", "promotional",
+                    "sponsored", "commercial", "trailer")
 
 
 def _risk_term_in(text, term):
@@ -113,18 +115,26 @@ def _risk_term_in(text, term):
 
 
 def classify_risk(title: str = "", description: str = "") -> dict:
-    """Label a result as "Likely original", "Check carefully" or "High risk".
+    """Label a result as "No warning found (not verified)", "Check carefully" or "High risk".
 
-    The labels are warnings only; a "Likely original" result still needs checking.
+    The labels are warnings only; "No warning found (not verified)" still needs checking.
     """
     text = f"{title or ''} {description or ''}".lower()
     high = sorted({t for t in RISK_HIGH_TERMS if _risk_term_in(text, t)})
     if high:
         return {"label": "High risk", "reason": "it looks like " + " or ".join(high)}
+    promo_terms = {"ad", "advert", "advertisement", "promo", "promotion", "promotional", "sponsored", "commercial", "trailer"}
     check = sorted({t for t in RISK_CHECK_TERMS if _risk_term_in(text, t)})
     if check:
-        return {"label": "Check carefully", "reason": "it may be a derivative work (" + " or ".join(check) + ")"}
-    return {"label": "Likely original", "reason": ""}
+        promo = [t for t in check if t in promo_terms]
+        deriv = [t for t in check if t not in promo_terms]
+        reasons = []
+        if promo:
+            reasons.append("it may be an advert/promo (" + " or ".join(promo) + ")")
+        if deriv:
+            reasons.append("it may be a derivative work (" + " or ".join(deriv) + ")")
+        return {"label": "Check carefully", "reason": "; ".join(reasons)}
+    return {"label": "No warning found (not verified)", "reason": ""}
 
 
 # ------------------------------------------------------------------ rising clips
@@ -173,12 +183,20 @@ def rising_metrics(item, channel=None, now=None):
         relative = views / subs
     # Score uses log scales so one viral outlier does not flatten the whole board.
     velocity_for_score = views_per_hour if views_per_hour is not None else max(1.0, views / 2160.0)
+    # Very high view-to-subscriber ratios are suspicious/outlier; cap for scoring but keep real value for display.
+    ratio_cap = 10.0
+    ratio_suspicious = bool(relative is not None and relative >= ratio_cap)
     relative_for_score = relative if relative is not None else max(1.0, views / 100_000.0)
+    if ratio_suspicious:
+        relative_for_score = ratio_cap
     velocity_score = math.log10(velocity_for_score + 1.0)
     relative_score = math.log10(relative_for_score + 1.0)
     age_days = (age_seconds / 86400.0) if age_seconds is not None else 365.0
     freshness = 1.0 / (1.0 + age_days / 120.0)       # strong penalty once a video is months old
     rise_score = round((0.6 * velocity_score + 0.4 * relative_score) * freshness, 2)
+    if ratio_suspicious:
+        item["ratio_suspicious"] = True
+        item["ratio_warning"] = f"Very high view-to-subscriber ratio ({compact_number(relative)}×); treated as an outlier for ranking."
 
     item["age_seconds"] = int(age_seconds) if age_seconds is not None else None
     item["age_label"] = _age_label(age_seconds)
@@ -198,6 +216,11 @@ def rising_metrics(item, channel=None, now=None):
 
 def enrich_item(item, channel=None, now=None):
     rising_metrics(item, channel, now)
+    if item.get("ratio_suspicious") and item.get("risk") != "High risk":
+        reason = item.get("ratio_warning") or "Very high view-to-subscriber ratio."
+        prev = (item.get("risk_reason") or "").strip()
+        item["risk"] = "Check carefully"
+        item["risk_reason"] = (prev + "; " + reason) if prev else reason
     item["hooks"] = generate_hooks(item.get("title"), item.get("channel"))
     return item
 
@@ -215,20 +238,36 @@ def _subject(title, limit=52):
     return text or "this clip"
 
 
-def generate_hooks(title, channel=""):
-    """Three opening lines for the first two seconds: question, bold claim, watch-the-end."""
-    subject = _subject(title)
+def _hook_quote(text, limit=7):
+    words = _clean(text, 240).replace('"', '').replace("'", "").split()
+    if not words:
+        return ""
+    return " ".join(words[:limit]).strip(" -??:;,.!?" )
+
+
+def generate_hooks(title="", channel="", transcript="", frame_note=""):
+    """Three opening lines grounded in transcript/frames. Never uses the raw title.
+    Returns [] when there isn't enough information."""
+    quote = _hook_quote(transcript, 8)
+    frame = _hook_quote(frame_note, 8)
+    # Need real evidence (transcript or frame note); do not invent from title.
+    if not quote and not frame:
+        return []
+    subject = quote or frame
     hooks = [
         {"style": "question", "label": "Question", "seconds": 2,
-         "text": f"Did you know this about {subject}?",
+         "text": f'What is really going on when "{subject}"?',
          "tip": "Put it on screen as text and say it in the first two seconds."},
         {"style": "claim", "label": "Bold claim", "seconds": 2,
-         "text": f"Nobody talks about this side of {subject}.",
-         "tip": "Deliver it flat and confident — no long intro before it."},
+         "text": f'"{subject}" matters more than it first seems.',
+         "tip": "Deliver it flat and confident ? no long intro before it."},
         {"style": "watch", "label": "Watch the end", "seconds": 2,
-         "text": f"Watch what happens at the end of {subject}.",
+         "text": f'Watch how "{subject}" plays out in this moment.',
          "tip": "Cut straight into the action after this line to keep the promise."},
     ]
+    # If we have both, make the watch hook reference the visual.
+    if frame and quote and frame.lower() != quote.lower():
+        hooks[2]["text"] = f'Watch how "{quote}" lines up with what you see.'
     return hooks
 
 
@@ -236,7 +275,9 @@ def _script_hooks(item):
     hooks = item.get("hooks") if isinstance(item.get("hooks"), list) else None
     if hooks and len(hooks) == 3 and all(isinstance(h, dict) and h.get("text") for h in hooks):
         return hooks
-    return generate_hooks(item.get("title"), item.get("channel"))
+    transcript = _clean(item.get("transcript") or item.get("transcript_excerpt") or "", 400)
+    frame_note = _clean(item.get("frame_note") or item.get("visual_summary") or "", 240)
+    return generate_hooks(transcript=transcript, frame_note=frame_note, channel=item.get("channel") or "")
 
 
 def suggested_script(item):
@@ -245,9 +286,10 @@ def suggested_script(item):
     subject = _subject(item.get("title"), 70)
     channel = _clean(item.get("channel"), 60) or "the original creator"
     hooks = _script_hooks(item)
+    hook_text = hooks[2]["text"] if len(hooks) > 2 else "Start with the most specific thing you noticed."
     sections = [
-        {"at_seconds": 0, "seconds": 2, "label": "Hook (0–2s)",
-         "text": hooks[2]["text"],
+        {"at_seconds": 0, "seconds": 2, "label": "Hook (0?2s)",
+         "text": hook_text,
          "tip": "Start mid-energy. Show the strongest frame while you say this."},
         {"at_seconds": 2, "seconds": 6, "label": "Set it up (2–8s)",
          "text": f"Here is what is actually happening in \"{subject}\" — and why it matters.",
@@ -417,8 +459,8 @@ def build_episode(sid, data):
         title = (series["format"].replace("{series}", series["name"])
                  .replace("{topic}", topic).replace("{part}", str(part)))
         title = re.sub(r"\s+", " ", title).strip()[:100]
-        hooks = generate_hooks(topic)
-        hook = hooks[1]["text"]
+        hooks = []  # no transcript/frames available; do not invent hooks from the raw title/topic
+        hook = "" 
         attr = data.get("attribution") if isinstance(data.get("attribution"), dict) else None
         creator = _clean((attr or {}).get("creator") or data.get("creator"), 100)
         if creator:

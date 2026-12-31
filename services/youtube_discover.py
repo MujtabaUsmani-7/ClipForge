@@ -192,6 +192,9 @@ def normalize_video(video, min_views=100_000):
     }
     item["caption"] = _caption_for(item)
     item["description"] = _description_for(item)
+    risk = views_engine.classify_risk(title)
+    item["risk"] = risk["label"]
+    item["risk_reason"] = risk["reason"]
     return item
 
 

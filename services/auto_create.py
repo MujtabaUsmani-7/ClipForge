@@ -1298,6 +1298,11 @@ def create_session(data: dict) -> dict:
         raise AutoCreateError("Your uploaded video is no longer on this computer. Upload it again, then press Auto Create.")
     meta = _upload_meta(upload_id)
     title = _clean(data.get("title") or meta.get("title") or meta.get("original_name") or video.stem, 180)
+    # Risk check: high-risk sources (cartoons, film/TV scenes, sports, music videos,
+    # "full episode" titles, compilations) are blocked from Auto Create.
+    risk = views_engine.classify_risk(title)
+    if risk["label"] == "High risk":
+        raise AutoCreateError("Auto Create is blocked for this source: " + risk["reason"] + ". Pick a different Creative Commons source.")
     creator = _clean(data.get("channel") or meta.get("creator") or "", 100) or "Original creator"
     url = _clean(data.get("url") or meta.get("source_url") or "", 300)
     if not url and YOUTUBE_ID_RE.match(key):

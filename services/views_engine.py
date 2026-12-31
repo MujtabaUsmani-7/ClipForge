@@ -96,6 +96,37 @@ def _age_label(seconds):
     return f"{years:.1f} year{'s' if years >= 1.95 else ''} ago"
 
 
+# ------------------------------------------------------------------ result risk check
+# Results that look like cartoons, film/TV scenes, sports, music videos,
+# "full episode" titles or compilations are flagged as "High risk".
+RISK_HIGH_TERMS = ("cartoon", "anime", "film", "tv", "series", "sports", "match",
+                   "music video", "full episode", "compilation")
+RISK_CHECK_TERMS = ("clip", "snippet", "excerpt", "part", "recap", "episode")
+
+
+def _risk_term_in(text, term):
+    if " " in term:
+        return term in text
+    if term.endswith("s"):
+        return re.search(r"\b" + re.escape(term) + r"\b", text) is not None
+    return re.search(r"\b" + re.escape(term) + r"s?\b", text) is not None
+
+
+def classify_risk(title: str = "", description: str = "") -> dict:
+    """Label a result as "Likely original", "Check carefully" or "High risk".
+
+    The labels are warnings only; a "Likely original" result still needs checking.
+    """
+    text = f"{title or ''} {description or ''}".lower()
+    high = sorted({t for t in RISK_HIGH_TERMS if _risk_term_in(text, t)})
+    if high:
+        return {"label": "High risk", "reason": "it looks like " + " or ".join(high)}
+    check = sorted({t for t in RISK_CHECK_TERMS if _risk_term_in(text, t)})
+    if check:
+        return {"label": "Check carefully", "reason": "it may be a derivative work (" + " or ".join(check) + ")"}
+    return {"label": "Likely original", "reason": ""}
+
+
 # ------------------------------------------------------------------ rising clips
 def parse_channels(payload):
     """Turn a channels.list response into {channel_id: stats}."""

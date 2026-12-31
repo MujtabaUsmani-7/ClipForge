@@ -493,6 +493,12 @@
 
     const chips = el("div", "discover-chips");
     chips.append(el("span", "chip cc", "Creative Commons · YouTube verified"));
+    if (item.risk) {
+      const riskCls = item.risk === "High risk" ? "chip risk-high" : "chip risk-check";
+      const riskChip = el("span", riskCls, item.risk);
+      if (item.risk_reason) riskChip.title = item.risk_reason;
+      chips.append(riskChip);
+    }
     if (item.has_captions) chips.append(el("span", "chip", "Has captions"));
     if (typeof item.rise_score === "number") chips.append(el("span", "chip", item.rise_label || ("Rising score " + item.rise_score)));
     body.append(chips);

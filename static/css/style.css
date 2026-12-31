@@ -53,6 +53,8 @@ input:focus,select:focus{border-color:var(--primary)}
 .shape{border:3px solid var(--secondary);border-radius:8px;background:#24c8b514}
 .shape.v{width:44px;height:78px}.shape.h{width:96px;height:54px}
 .chip{display:inline-block;background:var(--card2);padding:4px 12px;border-radius:99px;font-size:.82rem;color:var(--secondary)}
+.chip.risk-high{background:#ff5d6c33;border-color:#ff5d6c66;color:#ffb3ba}
+.chip.risk-check{background:#f0b42933;border-color:#f0b42966;color:#ffd98a}
 .settings{display:grid;grid-template-columns:1fr 1fr;gap:20px}
 .field label,.field>label{display:block;color:var(--muted);font-size:.88rem;margin-bottom:8px}
 .field.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}

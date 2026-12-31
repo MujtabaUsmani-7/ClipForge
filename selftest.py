@@ -266,10 +266,10 @@ def main():
         import app as app_module
         from services import attribution, youtube_auth, youtube_discover as yd
 
-        def video(vid, views, lic="creativeCommon", dur="PT5M", live="none"):
+        def video(vid, views, lic="creativeCommon", dur="PT5M", live="none", title=None):
             return {
                 "id": vid,
-                "snippet": {"title": "Northern Lights Timelapse", "channelTitle": "Aurora Films",
+                "snippet": {"title": title or "Northern Lights Timelapse", "channelTitle": "Aurora Films",
                             "liveBroadcastContent": live, "publishedAt": "2026-01-02T00:00:00Z",
                             "thumbnails": {"high": {"url": "https://i.ytimg.com/vi/x/hq.jpg"}}},
                 "statistics": {"viewCount": str(views), "likeCount": "12", "commentCount": "3"},
@@ -279,6 +279,7 @@ def main():
             }
 
         good_hi = video("abcdefghijk", 2_500_000, dur="PT8M")
+        cartoon = video("zzzzzzzzzzz", 900_000, title="Funny Cartoon Adventures")
         good_lo = video("bcdefghijkl", 150_000, dur="PT45S")
         standard = video("cdefghijklm", 9_000_000, lic="youtube")
         low = video("ddefghijklm", 50_000)
@@ -306,6 +307,16 @@ def main():
                 raise RuntimeError("a standard-licence or low-view video passed the filter")
             if yd.normalize_video(live) is not None:
                 raise RuntimeError("a live broadcast passed the filter")
+            good_item = yd.normalize_video(good_hi)
+            if good_item is None or good_item.get("risk") != "Likely original":
+                raise RuntimeError(f"a normal CC video should be labelled 'Likely original': {good_item and good_item.get('risk')}")
+            cart_item = yd.normalize_video(cartoon)
+            if cart_item is None or cart_item.get("risk") != "High risk" or "cartoon" not in (cart_item.get("risk_reason") or ""):
+                raise RuntimeError(f"cartoon was not flagged as High risk: {cart_item and cart_item.get('risk')}")
+            clip = video("yyyyyyyyyyy", 400_000, title="A Clip in the Park")
+            clip_item = yd.normalize_video(clip)
+            if clip_item is None or clip_item.get("risk") != "Check carefully":
+                raise RuntimeError(f"a clip title should be Check carefully: {clip_item and clip_item.get('risk')}")
             if yd._iso_duration_seconds("PT1H2M3S") != 3723 or yd._iso_duration_seconds("PT45S") != 45:
                 raise RuntimeError("ISO-8601 duration parsing is wrong")
 
@@ -835,6 +846,14 @@ def main():
                 raise RuntimeError("/api/auto/voices failed")
             if client.post("/api/auto/create", data="key=x", content_type="text/plain").status_code != 415:
                 raise RuntimeError("Auto Create accepted a non-JSON state-changing write")
+            try:
+                ac.create_session({"key": key, "upload_id": uid, "title": "Funny Cartoon Adventures",
+                                   "channel": "Test", "url": f"https://www.youtube.com/watch?v={key}",
+                                   "license": "creativeCommon"})
+                raise RuntimeError("Auto Create was not blocked for a high-risk source")
+            except ac.AutoCreateError as exc:
+                if "High risk" not in str(exc) and "cartoon" not in str(exc):
+                    raise RuntimeError(f"block message does not say why: {exc}")
             s = ac.create_session({"key": key, "upload_id": uid, "title": "Why This Camera Failed",
                                    "channel": "Retro Lab", "url": f"https://www.youtube.com/watch?v={key}",
                                    "license": "creativeCommon"})

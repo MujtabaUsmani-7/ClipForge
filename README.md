@@ -288,6 +288,12 @@ reports what YouTube's API says at search time and adds licence wording to the s
 description - it cannot verify the actual rights. Check the video page and licence yourself before
 publishing, and keep the credit and disclaimer.
 
+**Risk check on results.** Each result card shows a risk label: **Likely original**, **Check
+carefully** or **High risk**. High risk is flagged for titles/descriptions that look like cartoons,
+anime, film, TV series, sports, music videos, "full episode" titles or compilations; such results
+are blocked from Auto Create (the create request is refused and says why). The labels are
+warnings only - a "Likely original" result still needs checking.
+
 ## D6. Views Engine: what each tool does (and its limits)
 All six tools live in the **Views Engine** category, next to the CC finder.
 

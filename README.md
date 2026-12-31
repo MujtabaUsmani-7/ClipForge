@@ -347,9 +347,13 @@ All six tools live in the **Views Engine** category, next to the CC finder.
   and still passes the server-side credit/disclaimer and Originality gate. A failed step shows its
   error and a **Retry this step** button that resumes from that step only (finished steps are not
   repeated). Sessions live under `views/autocreate/<session id>/`. Limits: the "AI" voice is the
-  operating system's speech synthesizer, not a cloud neural voice; the local script is a grounded
-  template and can sound formulaic; computer-vision frame notes are basic and may miss context; the
+  operating system's speech synthesizer (Windows) or a configured cloud TTS provider (OpenAI-compatible
+  /audio/speech: set CLIPFORGE_TTS_PROVIDER=openai, CLIPFORGE_TTS_BASE_URL, CLIPFORGE_TTS_API_KEY,
+  optional CLIPFORGE_TTS_MODEL/CLIPFORGE_TTS_VOICE). The local script is a grounded template draft and can
+  sound formulaic; computer-vision frame notes are basic and may miss context; the
   CC credit describes the selected source, so make sure the uploaded file really corresponds to it.
+  Template text plus AI text-to-speech alone is not enough for approval ? you must edit the script, add your own
+  opinion, or record your own voice.
 * **Series builder** - save a series with a name, a niche and a repeatable title format using
   `{series}`, `{topic}` and `{part}` (the format must include `{part}`). **Build next episode**
   fills the format, adds a pre-filled credit/CC/disclaimer description and hashtags, and advances

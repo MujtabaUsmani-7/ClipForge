@@ -814,6 +814,51 @@ def main():
             words = ac._timed_words(text, 0.1, max(1.0, duration - 0.4))
             return {"path": voice_wav, "duration": duration, "words": words}
 
+        # Cloud TTS provider (mocked HTTP endpoint; no real API key / network).
+        import io, wave, urllib.request as _urlreq
+        class _FakeResp:
+            def __init__(self, data): self._d = data
+            def read(self): return self._d
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+        def _tiny_wav_bytes(seconds=0.4, rate=16000):
+            buf = io.BytesIO(); n = int(rate * seconds)
+            with wave.open(buf, 'wb') as wf:
+                wf.setnchannels(1); wf.setsampwidth(2); wf.setframerate(rate)
+                wf.writeframes(b'\x00\x00' * n)
+            return buf.getvalue()
+        def fake_urlopen(req, timeout=120):
+            body = json.loads(req.data.decode('utf-8'))
+            assert body.get('input')
+            assert req.get_header('Authorization') == 'Bearer test-key'
+            assert '/audio/speech' in req.full_url
+            return _FakeResp(_tiny_wav_bytes(0.35))
+        saved_urlopen = _urlreq.urlopen
+        saved_env = {k: os.environ.get(k) for k in ("CLIPFORGE_TTS_PROVIDER","CLIPFORGE_TTS_BASE_URL","CLIPFORGE_TTS_API_KEY","CLIPFORGE_TTS_MODEL","CLIPFORGE_TTS_VOICE")}
+        cloud_sid = uuid.uuid4().hex
+        (ac._session_dir(cloud_sid)).mkdir(parents=True, exist_ok=True)
+        try:
+            os.environ["CLIPFORGE_TTS_PROVIDER"] = "openai"
+            os.environ["CLIPFORGE_TTS_BASE_URL"] = "https://example.test/v1"
+            os.environ["CLIPFORGE_TTS_API_KEY"] = "test-key"
+            os.environ["CLIPFORGE_TTS_MODEL"] = "gpt-4o-mini-tts"
+            os.environ["CLIPFORGE_TTS_VOICE"] = "alloy"
+            _urlreq.urlopen = fake_urlopen
+            ac._VOICES_CACHE.update({"at": 0, "voices": []})
+            voices = ac.list_tts_voices(force=True)
+            if not any(v.get("provider") == "cloud" and v.get("name") == "alloy" for v in voices):
+                raise RuntimeError(f"cloud TTS voice not listed: {voices[:3]}")
+            cloud = ac._synthesize_tts_cloud("Hello there. This is a test.", "alloy", cloud_sid, on_progress=lambda f: None)
+            if cloud["duration"] <= 0 or not cloud["words"] or not Path(cloud["path"]).is_file():
+                raise RuntimeError(f"cloud TTS did not produce audio: {cloud}")
+        finally:
+            _urlreq.urlopen = saved_urlopen
+            for k, v in saved_env.items():
+                if v is None: os.environ.pop(k, None)
+                else: os.environ[k] = v
+            ac._VOICES_CACHE.update({"at": 0, "voices": []})
+            shutil.rmtree(ac._session_dir(cloud_sid), ignore_errors=True)
+
         def wait_for(s, want=None, timeout=240):
             t0 = time.time()
             while time.time() - t0 < timeout:
@@ -875,6 +920,11 @@ def main():
                 raise RuntimeError("local script added facts that are not in the transcript or frames")
             if s["can_approve"]:
                 raise RuntimeError("approval was possible before a voice/preview existed")
+            # Template draft + TTS alone must NOT pass originality (req 3).
+            if s["script"].get("source") != "local" or s["script"].get("label") != "template draft":
+                raise RuntimeError(f"script should be labelled template draft when AI is not configured: {s['script']}")
+            if "No AI provider is configured" not in (s["script"].get("note") or ""):
+                raise RuntimeError(f"template draft should say no AI provider configured: {s['script'].get('note')}")
             s = ac.request_voice(sid, {"mode": "tts", "voice": "Test Voice"})
             s = wait_for(sid)
             bad = [(x["key"], x["error"]) for x in s["steps"] if x["status"] != "done"]
@@ -888,26 +938,45 @@ def main():
                     raise RuntimeError(f"metadata description is missing {needle!r}")
             if not s["can_approve"]:
                 raise RuntimeError("a finished preview + metadata should be approvable")
-            # Publishing is blocked until Approve, and approval is reset by edits.
+            if s.get("contribution_ok"):
+                raise RuntimeError("template draft + TTS alone should not count as a user contribution")
+            # Publishing is blocked until Approve, and template+TTS alone is blocked.
             try:
                 ac.prepare_publish(sid)
                 raise RuntimeError("prepare_publish allowed an unapproved clip")
             except ac.AutoCreateError:
                 pass
+            try:
+                ac.approve(sid)
+                raise RuntimeError("approve allowed template text plus TTS alone")
+            except ac.AutoCreateError as exc:
+                if "own contribution" not in str(exc).lower() and "template" not in str(exc).lower():
+                    raise RuntimeError(f"approve block message is unclear: {exc}")
+            # Add own opinion (user contribution) -> must regenerate voice/preview.
+            s2 = ac.update_script(sid, {"script": s["script"]["text"], "opinion": "I think the still frame is the strongest part."})
+            if s2["approved"] or "still frame is the strongest part" not in s2["script"]["text"]:
+                raise RuntimeError("editing the script did not reset approval / append the opinion")
+            if not s2.get("contribution_ok"):
+                raise RuntimeError("adding an opinion should count as a user contribution")
+            try:
+                ac.approve(sid)
+                raise RuntimeError("approve succeeded after the script changed (preview stale)")
+            except ac.AutoCreateError:
+                pass
+            s2 = ac.request_voice(sid, {"mode": "tts", "voice": "Test Voice"})
+            s2 = wait_for(sid)
+            if any(x["status"] != "done" for x in s2["steps"]):
+                raise RuntimeError(f"pipeline did not finish after opinion edit: {[(x['key'], x['status'], x['error']) for x in s2['steps']]}")
             a = ac.approve(sid)
             if not a["approved"] or not a["originality"]["pass"]:
-                raise RuntimeError(f"approval failed: {a['originality']}")
+                raise RuntimeError(f"approval failed after user contribution: {a['originality']}")
             info = ac.prepare_publish(sid)
             if info["privacy_default"] != "private":
                 raise RuntimeError("publishing did not default to private")
-            s2 = ac.update_script(sid, {"script": s["script"]["text"], "opinion": "I think the still frame is the strongest part."})
-            if s2["approved"] or s2["can_approve"] or "still frame is the strongest part" not in s2["script"]["text"]:
-                raise RuntimeError("editing the script did not reset approval / append the opinion")
-            try:
-                ac.approve(sid)
-                raise RuntimeError("approve succeeded after the script changed")
-            except ac.AutoCreateError:
-                pass
+            # Edit again to reset approval (for later checks).
+            s2b = ac.update_script(sid, {"script": s2["script"]["text"] + " One more honest thought.", "opinion": ""})
+            if s2b["approved"] or s2b.get("can_approve"):
+                raise RuntimeError("editing the script did not reset approval")
             # Only a failed step can be retried, and retrying resumes from that step.
             try:
                 ac.retry_step(sid, "render")
@@ -921,7 +990,7 @@ def main():
             analyse_before = ac.get_session(sid)["steps"][0]["detail"]
             ac.retry_step(sid, "voice")
             s3 = wait_for(sid)
-            if any(x["status"] != "done" for x in s3["steps"]) or not s3["can_approve"]:
+            if any(x["status"] != "done" for x in s3["steps"]):
                 raise RuntimeError(f"retry from the failed voice step did not finish: {[(x['key'], x['status'], x['error']) for x in s3['steps']]}")
             if s3["steps"][0]["detail"] != analyse_before:
                 raise RuntimeError("retry re-ran the analyse step instead of resuming from voice")

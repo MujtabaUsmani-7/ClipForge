@@ -573,31 +573,63 @@ def _powershell() -> str:
     return shutil.which("powershell") or shutil.which("pwsh") or "powershell"
 
 
+def _tts_config() -> dict:
+    provider = str(os.environ.get("CLIPFORGE_TTS_PROVIDER") or "auto").strip().lower()
+    base = str(os.environ.get("CLIPFORGE_TTS_BASE_URL") or os.environ.get("OPENAI_BASE_URL") or "").strip().rstrip("/")
+    key = str(os.environ.get("CLIPFORGE_TTS_API_KEY") or os.environ.get("OPENAI_API_KEY") or "").strip()
+    model = str(os.environ.get("CLIPFORGE_TTS_MODEL") or "gpt-4o-mini-tts").strip() or "gpt-4o-mini-tts"
+    voice = str(os.environ.get("CLIPFORGE_TTS_VOICE") or "alloy").strip() or "alloy"
+    return {"provider": provider, "base_url": base, "api_key": key, "model": model, "voice": voice}
+
+
+def _cloud_tts_ready(cfg=None) -> bool:
+    cfg = cfg or _tts_config()
+    if cfg["provider"] == "windows":
+        return False
+    if cfg["provider"] in ("off",):
+        return False
+    # "auto" or "openai" / "cloud": ready when base+key are present.
+    return bool(cfg.get("base_url") and cfg.get("api_key"))
+
+
+def _windows_tts_ready() -> bool:
+    return os.name == "nt"
+
+
 def list_tts_voices(force: bool = False) -> list:
     with _VOICES_LOCK:
         if not force and _VOICES_CACHE["voices"] and time.time() - _VOICES_CACHE["at"] < 300:
             return list(_VOICES_CACHE["voices"])
-        if os.name != "nt":
-            return []
-        script = (
-            "Add-Type -AssemblyName System.Speech; "
-            "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
-            "try { $s.GetInstalledVoices() | ForEach-Object { $v=$_.VoiceInfo; "
-            "Write-Output ($v.Name + '|' + $v.Gender + '|' + $v.Culture.Name) } } "
-            "finally { $s.Dispose() }"
-        )
-        try:
-            proc = subprocess.run([_powershell(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                                   "-Command", script], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
-                                  creationflags=_NO_WINDOW)
-        except Exception:
-            return []
         voices = []
-        if proc.returncode == 0:
-            for line in (proc.stdout or "").splitlines():
-                parts = [p.strip() for p in line.split("|")]
-                if len(parts) >= 3 and parts[0]:
-                    voices.append({"name": parts[0], "gender": parts[1], "culture": parts[2]})
+        cfg = _tts_config()
+        if _cloud_tts_ready(cfg):
+            # Common OpenAI-compatible voices; the configured default is first.
+            names = []
+            default_voice = cfg.get("voice") or "alloy"
+            for v in [default_voice, "alloy", "ash", "ballad", "coral", "echo", "fable", "onyx", "nova", "sage", "shimmer", "verse"]:
+                if v and v not in names:
+                    names.append(v)
+            for name in names:
+                voices.append({"name": name, "gender": "Cloud", "culture": "multi", "provider": "cloud"})
+        if _windows_tts_ready() and cfg.get("provider") != "cloud":
+            script = (
+                "Add-Type -AssemblyName System.Speech; "
+                "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+                "try { $s.GetInstalledVoices() | ForEach-Object { $v=$_.VoiceInfo; "
+                "Write-Output ($v.Name + '|' + $v.Gender + '|' + $v.Culture.Name) } } "
+                "finally { $s.Dispose() }"
+            )
+            try:
+                proc = subprocess.run([_powershell(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                                       "-Command", script], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+                                      creationflags=_NO_WINDOW)
+            except Exception:
+                proc = None
+            if proc and proc.returncode == 0:
+                for line in (proc.stdout or "").splitlines():
+                    parts = [p.strip() for p in line.split("|")]
+                    if len(parts) >= 3 and parts[0]:
+                        voices.append({"name": parts[0], "gender": parts[1], "culture": parts[2], "provider": "windows"})
         _VOICES_CACHE.update({"at": time.time(), "voices": voices})
         return list(voices)
 
@@ -650,8 +682,112 @@ def _timed_words(text: str, start: float, duration: float) -> list:
     return out
 
 
+def _synthesize_tts_cloud(text: str, voice_name: str, sid: str, on_progress=None) -> dict:
+    """Synthesize speech via an OpenAI-compatible /audio/speech endpoint (works on any server OS)."""
+    import urllib.request
+    import urllib.error
+
+    cfg = _tts_config()
+    if not _cloud_tts_ready(cfg):
+        raise AutoCreateError("Cloud TTS is not configured. Set CLIPFORGE_TTS_BASE_URL and CLIPFORGE_TTS_API_KEY, or use a Windows voice / record your own.")
+    chunks = _speech_chunks(text, max_chars=600)
+    if not chunks:
+        raise AutoCreateError("Enter a commentary script before generating the voice.")
+    folder = _session_dir(sid)
+    work = folder / ("tts_" + uuid.uuid4().hex[:8])
+    work.mkdir(parents=True, exist_ok=True)
+    try:
+        ffmpeg, _ = _require_tools()
+        chunk_paths = []
+        for i, chunk in enumerate(chunks):
+            if on_progress:
+                on_progress(0.05 + 0.6 * (i / max(1, len(chunks))))
+            url = cfg["base_url"].rstrip("/") + "/audio/speech"
+            body = json.dumps({
+                "model": cfg.get("model") or "gpt-4o-mini-tts",
+                "voice": voice_name or cfg.get("voice") or "alloy",
+                "input": chunk,
+                "format": "mp3",
+            }).encode("utf-8")
+            req = urllib.request.Request(url, data=body, method="POST")
+            req.add_header("Content-Type", "application/json")
+            req.add_header("Authorization", f"Bearer {cfg['api_key']}")
+            try:
+                with urllib.request.urlopen(req, timeout=120) as resp:
+                    audio = resp.read()
+            except urllib.error.HTTPError as exc:
+                detail = ""
+                try:
+                    detail = exc.read().decode("utf-8", errors="replace")[:300]
+                except Exception:
+                    pass
+                raise AutoCreateError(f"Cloud TTS failed ({exc.code}): {detail or exc.reason}")
+            except Exception as exc:
+                raise AutoCreateError(f"Cloud TTS request failed: {exc}")
+            if not audio or len(audio) < 200:
+                raise AutoCreateError("Cloud TTS returned no audio.")
+            mp3 = work / f"chunk_{i:02d}.mp3"
+            mp3.write_bytes(audio)
+            wav = work / f"chunk_{i:02d}.wav"
+            proc = subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", str(mp3),
+                                   "-ar", "48000", "-ac", "1", "-c:a", "pcm_s16le", str(wav)],
+                                  capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
+                                  creationflags=_NO_WINDOW)
+            if proc.returncode != 0 or not wav.is_file():
+                detail = (proc.stderr or "").strip().splitlines()
+                raise AutoCreateError("Could not decode cloud TTS audio: " + (detail[-1] if detail else "ffmpeg error"))
+            chunk_paths.append(wav)
+
+        if on_progress:
+            on_progress(0.75)
+        durations = [_ffprobe(p)["duration"] for p in chunk_paths]
+        words, cursor, planned = [], 0.0, 0.0
+        for chunk, dur in zip(chunks, durations):
+            dur = max(0.15, float(dur))
+            words.extend(_timed_words(chunk, cursor, dur))
+            cursor += dur + TTS_SILENCE
+            planned += dur + TTS_SILENCE
+        raw_out = folder / "voice.wav"
+        inputs = []
+        for p in chunk_paths:
+            inputs += ["-i", str(p)]
+        filters = [f"[{i}:a]aresample=48000,aformat=sample_fmts=s16:channel_layouts=mono,"
+                   f"apad=pad_dur={TTS_SILENCE}[a{i}]" for i in range(len(chunk_paths))]
+        filters.append("".join(f"[a{i}]" for i in range(len(chunk_paths)))
+                       + f"concat=n={len(chunk_paths)}:v=0:a=1[aout]")
+        args = [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y"] + inputs + [
+            "-filter_complex", ";".join(filters), "-map", "[aout]",
+            "-ar", "48000", "-ac", "1", "-c:a", "pcm_s16le", str(raw_out)]
+        proc = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180, creationflags=_NO_WINDOW)
+        if proc.returncode != 0 or not raw_out.is_file() or raw_out.stat().st_size < 100:
+            detail = (proc.stderr or "").strip().splitlines()
+            raise AutoCreateError("Could not join the generated speech: " + (detail[-1] if detail else "ffmpeg error"))
+        actual = _ffprobe(raw_out)["duration"]
+        if actual > 0 and planned > 0:
+            factor = actual / planned
+            for w in words:
+                w["start"] = round(max(0.0, min(actual, w["start"] * factor)), 2)
+                w["end"] = round(max(w["start"] + 0.05, min(actual, w["end"] * factor)), 2)
+        return {"path": raw_out, "duration": round(actual, 2), "words": words}
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
 def _synthesize_tts(text: str, voice_name: str, sid: str, on_progress=None) -> dict:
-    """Synthesize per-sentence WAVs with Windows SAPI, join them and build word timings."""
+    """Synthesize speech and build word timings. Uses cloud TTS when configured, else Windows SAPI."""
+    cfg = _tts_config()
+    voices = list_tts_voices()
+    chosen = next((v for v in voices if v.get("name") == voice_name), None)
+    use_cloud = bool(chosen and chosen.get("provider") == "cloud")
+    if not chosen and _cloud_tts_ready(cfg) and not _windows_tts_ready():
+        use_cloud = True
+    if use_cloud:
+        return _synthesize_tts_cloud(text, voice_name, sid, on_progress=on_progress)
+    if os.name != "nt":
+        # No Windows SAPI on this OS - try cloud if possible.
+        if _cloud_tts_ready(cfg):
+            return _synthesize_tts_cloud(text, voice_name, sid, on_progress=on_progress)
+        raise AutoCreateError("AI text-to-speech is not available on this server. Configure a cloud TTS provider (CLIPFORGE_TTS_BASE_URL/CLIPFORGE_TTS_API_KEY) or record your own voice.")
     chunks = _speech_chunks(text)
     if not chunks:
         raise AutoCreateError("Enter a commentary script before generating the voice.")
@@ -856,15 +992,17 @@ def _step_script(sid: str) -> str:
             source = "local"
             note = f"AI script unavailable ({exc}); used the grounded local template instead."
     else:
-        note = ("Generated locally from the transcript and sampled frames (the optional AI provider is off). "
-                "Quotes come straight from the transcript; frame notes are computer-vision observations only.")
+        note = ("No AI provider is configured, so this is a template draft (not finished writing). "
+                "Edit it in your own words or add your opinion before approving. "
+                "Quotes come from the transcript; frame notes are computer-vision observations only.")
     wc = _word_count(text)
     est = _estimate_seconds(text)
+    label = "template draft" if source == "local" else "AI draft"
     script = {"text": text, "word_count": wc, "est_seconds": est, "structure": structure["name"],
-              "source": source, "note": note, "updated_at": _now()}
+              "source": source, "label": label, "note": note, "updated_at": _now()}
     _update_session(sid, hooks=hooks, script=script)
-    _set_step(sid, "script", progress=1.0, detail=f"{wc} words · about {est:.0f}s · {structure['name']}")
-    return f"{wc} words · about {est:.0f}s · {structure['name']}"
+    _set_step(sid, "script", progress=1.0, detail=f"{wc} words · about {est:.0f}s · {structure['name']} ({label})")
+    return f"{wc} words · about {est:.0f}s · {structure['name']} ({label})"
 
 
 def _step_voice(sid: str) -> str:
@@ -880,11 +1018,11 @@ def _step_voice(sid: str) -> str:
         voices = list_tts_voices()
         names = [v["name"] for v in voices]
         if not names:
-            raise AutoCreateError("No Windows speech voices were found. Record your own voice instead.")
+            raise AutoCreateError("No AI text-to-speech voices are available. Configure a cloud TTS provider (CLIPFORGE_TTS_BASE_URL/CLIPFORGE_TTS_API_KEY), or record your own voice instead.")
         if not voice_name:
             voice_name = names[0]
         if voice_name not in names:
-            raise AutoCreateError("That AI voice is not installed. Pick one from the list.")
+            raise AutoCreateError("That AI voice is not available. Pick one from the list.")
         _set_step(sid, "voice", progress=0.05, detail=f"Synthesising speech with {voice_name}…")
         result = _synthesize_tts(script_text, voice_name, sid,
                                  on_progress=lambda f: _set_step(sid, "voice", progress=0.05 + 0.78 * f,
@@ -895,11 +1033,13 @@ def _step_voice(sid: str) -> str:
         state = commentary.save_generated(session["key"], "voice", m4a, "audio/mp4")
         current = _load(sid)
         vpath = str(result["path"])
+        chosen = next((v for v in voices if v.get("name") == voice_name), None)
+        provider_note = "cloud text-to-speech" if (chosen and chosen.get("provider") == "cloud") else "the built-in Windows speech voice"
         voice = {"mode": "tts", "voice_name": voice_name, "source": "tts", "path": vpath,
                  "duration": result["duration"], "words": result["words"],
                  "word_count": len(result["words"]), "recording": state.get("active") or "",
                  "generated_at": _now(), "revision": current.get("revision", 0),
-                 "note": "AI text-to-speech using the built-in Windows speech voice."}
+                 "note": f"AI text-to-speech using {provider_note}."}
         _update_session(sid, voice=voice)
         _set_step(sid, "voice", progress=1.0, detail=f"AI voice {result['duration']:.1f}s · {len(result['words'])} words timed")
         return f"AI voice {result['duration']:.1f}s · {len(result['words'])} words timed"
@@ -1281,6 +1421,8 @@ def public_session(session: dict) -> dict:
         "revision": rev, "approved": approved, "approved_at": session.get("approved_at") or 0,
         "can_approve": _can_approve(session) and not approved, "preview_stale": stale,
         "published": session.get("published") or None,
+        "contribution_ok": _contribution_ok(session),
+        "ai_ready": bool(ai_clips.is_ready(ai_clips.get_config())),
     }
 
 
@@ -1399,10 +1541,13 @@ def update_script(sid: str, data: dict) -> dict:
             if opinion.lower() not in text.lower():
                 extra = opinion if opinion[-1:] in ".!?" else opinion + "."
                 text = (text.rstrip() + " " + extra).strip()
+        if opinion:
+            session["opinion_text"] = opinion
         if text != old:
             script.update({"text": text, "word_count": _word_count(text), "est_seconds": _estimate_seconds(text),
                            "updated_at": _now()})
             session["script"] = script
+            session["script_edited"] = True
             session["revision"] = int(session.get("revision") or 0) + 1
             session["approved"] = False
             session["approved_at"] = 0
@@ -1411,6 +1556,10 @@ def update_script(sid: str, data: dict) -> dict:
                 steps["voice"]["detail"] = "Script changed — regenerate the voice."
             if (steps.get("render") or {}).get("status") == "done":
                 steps["render"]["detail"] = "Script changed — regenerate the preview."
+            _write(session)
+        elif opinion:
+            # Opinion recorded even if text ended up identical (already contained) — still counts.
+            session["script_edited"] = True
             _write(session)
         return public_session(session)
 
@@ -1543,8 +1692,24 @@ def update_metadata(sid: str, data: dict) -> dict:
         return public_session(session)
 
 
+def _contribution_ok(session: dict) -> bool:
+    voice = session.get("voice") or {}
+    own_voice = voice.get("mode") == "recorded"
+    opinion = bool(str(session.get("opinion_text") or "").strip())
+    edited = bool(session.get("script_edited"))
+    return own_voice or opinion or edited
+
+
 def _originality(session: dict) -> dict:
     meta = session.get("metadata") or {}
+    voice = session.get("voice") or {}
+    own_voice = voice.get("mode") == "recorded"
+    opinion = bool(str(session.get("opinion_text") or "").strip())
+    script_edited = bool(session.get("script_edited"))
+    has_own_text = bool(script_edited or opinion)
+    # Only a real recorded voice counts as "your voice/face" for originality.
+    # An AI TTS voiceover is not the user's own voice.
+    commentary_info = commentary.active_for(session.get("upload_id") or "", {"source_video_id": session.get("key") or ""}) if own_voice else {}
     data = {
         "upload_id": session.get("upload_id") or "", "key": session.get("key") or "",
         "license": session.get("license") or "", "title": meta.get("title") or "",
@@ -1552,11 +1717,12 @@ def _originality(session: dict) -> dict:
         "description": meta.get("description") or "", "auto_description": meta.get("auto_description") or "",
         "series_id": "",
         "camera": {"mode": "fixed", "zoom": 1.0, "cx": 0.5, "cy": 0.5},
-        "extras": {"own_text": True, "own_edits": False, "series": False, "comparison": False,
-                   "comparison_note": ""},
+        "extras": {"own_text": has_own_text, "own_edits": False, "series": False,
+                   "comparison": has_own_text,
+                   "comparison_note": "Edited the commentary script or added a personal opinion." if has_own_text else ""},
     }
     upload_meta = {"license": session.get("license") or "", "source_video_id": session.get("key") or ""}
-    return views_engine.score_originality(session.get("upload_id") or "", data, upload_meta)
+    return views_engine.score_originality(session.get("upload_id") or "", data, upload_meta, commentary_info=commentary_info)
 
 
 def approve(sid: str) -> dict:
@@ -1567,6 +1733,8 @@ def approve(sid: str) -> dict:
         if not _can_approve(session):
             raise AutoCreateError("Create a current preview and metadata before approving. "
                                   "If you edited the script, regenerate the voice and preview first.")
+        if not _contribution_ok(session):
+            raise AutoCreateError("Before approving, add your own contribution: edit the script, add your own opinion, or record your own voice. Template text plus AI text-to-speech alone cannot be approved.")
         score = _originality(session)
         if score.get("required") and not score.get("pass"):
             raise AutoCreateError("Originality check: " + score.get("message", "score is below 50.") +

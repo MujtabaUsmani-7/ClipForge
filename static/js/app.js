@@ -1240,7 +1240,7 @@
     const keep = sel.value;
     sel.replaceChildren();
     if (!voices.length) {
-      const o = document.createElement("option"); o.value = ""; o.textContent = "No built-in voices found"; sel.append(o); sel.disabled = true; return;
+      const o = document.createElement("option"); o.value = ""; o.textContent = "No TTS voices available"; sel.append(o); sel.disabled = true; return;
     }
     sel.disabled = false;
     voices.forEach(voice => {
@@ -1262,7 +1262,7 @@
         const d = await (await fetch("/api/auto/voices")).json();
         if (d.ok) { v.autoVoices = d.voices || []; v.autoVoicesMsg = d.message || ""; }
         else { v.autoVoices = []; v.autoVoicesMsg = d.error || ""; }
-      } catch (e) { v.autoVoices = []; v.autoVoicesMsg = "Could not load the built-in voices."; }
+      } catch (e) { v.autoVoices = []; v.autoVoicesMsg = "Could not load the available voices."; }
       fillAutoVoices();
       if (v.auto) renderAuto();
       return v.autoVoices;
@@ -1351,7 +1351,7 @@
       const note = $("auto-voice-note");
       if (mode === "tts") {
         if (v.autoVoices && !v.autoVoices.length) note.textContent = v.autoVoicesMsg || "No built-in speech voices were found on this computer. Choose “Record my own voice” instead.";
-        else note.textContent = "AI text-to-speech uses the built-in Windows speech voices on this computer. " + (d.voice ? "Generating again replaces the voiceover, captions and preview." : "The voiceover is spoken from the script above, then captions are timed to it.");
+        else note.textContent = "AI text-to-speech uses the configured cloud TTS provider when available, or the built-in Windows speech voices on this computer. " + (d.voice ? "Generating again replaces the voiceover, captions and preview." : "The voiceover is spoken from the script above, then captions are timed to it.");
       } else {
         note.textContent = "Record your take in this browser (microphone permission required). It stays on this computer and captions are aligned to your words. " + ((d.voice && d.voice.mode === "recorded" && d.voice.note) || "");
       }
@@ -1406,7 +1406,8 @@
     const scriptTa = $("auto-script");
     if (d.script && changed && !v.autoScriptDirty && scriptTa.value !== (d.script.text || "")) scriptTa.value = d.script.text || "";
     if (d.script) {
-      $("auto-script-meta").textContent = (d.script.word_count || 0) + " words · about " + (d.script.est_seconds || 0) + "s spoken · " + (d.script.structure || "") + " · " + (d.script.source === "ai" ? "AI, grounded in transcript + frames" : "local grounded template") + (d.script.note ? " — " + d.script.note : "");
+      const label = d.script.label || (d.script.source === "ai" ? "AI draft" : "template draft");
+      $("auto-script-meta").textContent = (d.script.word_count || 0) + " words · about " + (d.script.est_seconds || 0) + "s spoken · " + (d.script.structure || "") + " · " + label + (d.script.note ? " — " + d.script.note : "");
     }
 
     if (meta && changed && !v.autoMetaDirty) {
@@ -1421,12 +1422,18 @@
     if (meta) {
       $("auto-credit").textContent = (meta.credit || "") + " · Keep the creator credit, CC BY note and disclaimer in the description.";
       const approveBtn = $("auto-approve");
-      approveBtn.disabled = !d.can_approve || !!d.running;
+      const needContribution = !d.contribution_ok && !d.approved;
+      approveBtn.disabled = !d.can_approve || !!d.running || needContribution;
       approveBtn.textContent = d.approved ? "Approved ✓" : "Approve for publishing";
+      const aiNote = (!d.ai_ready && d.script && d.script.source === "local")
+        ? " No AI provider is configured — the script is a template draft. Edit it in your own words."
+        : "";
       $("auto-approved").textContent = d.approved
         ? "Approved for this exact preview — publishing is unlocked below."
-        : (d.can_approve ? "Approval is required before publishing."
-          : "The script, voice or metadata changed — regenerate the voice (and preview), then approve again.");
+        : (needContribution
+          ? "Before approving, add your own contribution: edit the script, add your own opinion, or record your own voice. Template text plus AI text-to-speech alone cannot be approved." + aiNote
+          : (d.can_approve ? "Approval is required before publishing." + aiNote
+            : "The script, voice or metadata changed — regenerate the voice (and preview), then approve again." + aiNote));
     }
 
     const pubBox = $("auto-publish-box");

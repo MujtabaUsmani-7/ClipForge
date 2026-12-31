@@ -672,6 +672,31 @@ def main():
                 raise RuntimeError(f"format fallback is wrong (old uploads must be excluded): {mon['formats']}")
             if "analytics" not in mon["formats_note"].lower():
                 raise RuntimeError("fallback formats are not labelled")
+            # Nearer subscriber milestones (next: 100, then the 500-subscriber early tier).
+            m100 = next(g for g in mon["goals"] if g["key"] == "subs_100")
+            m500 = next(g for g in mon["goals"] if g["key"] == "subs_500")
+            if not m100["met"] or m100["target"] != 100:
+                raise RuntimeError(f"nearer milestone 100 is wrong: {m100}")
+            if m500["met"] or m500["needed"] != 250 or m500["target"] != 500:
+                raise RuntimeError(f"nearer milestone 500 is wrong: {m500}")
+            if mon["next_milestone"] is None or mon["next_milestone"]["target"] != 500 or mon["next_milestone"]["needed"] != 250:
+                raise RuntimeError(f"next milestone is wrong: {mon['next_milestone']}")
+            bar = mon["bar"]
+            if bar["key"] != "standard" or bar["watch_hours"] != 4000 or bar["shorts_views"] != 10_000_000 or not bar["upcoming"]:
+                raise RuntimeError(f"bar info is wrong: {bar}")
+            if "750 more subscribers, plus either the Shorts views or the watch hours." not in mon["eligibility_note"]:
+                raise RuntimeError(f"eligibility note wording is wrong: {mon['eligibility_note']}")
+            # The new-applicant ad-revenue bar (20M Shorts OR 8,000 watch hours) switches on 2027-02-01.
+            old_today = ve._today
+            ve._today = lambda: dt.date(2027, 3, 1)
+            mon_new = ve.monetisation(force=True)
+            g_new_shorts = next(g for g in mon_new["goals"] if g["key"] == "shorts_views")
+            g_new_watch = next(g for g in mon_new["goals"] if g["key"] == "watch_hours")
+            if g_new_shorts["target"] != 20_000_000 or g_new_watch["target"] != 8000:
+                raise RuntimeError(f"new-applicant bar targets did not switch: {g_new_shorts['target']} {g_new_watch['target']}")
+            if mon_new["bar"]["key"] != "new_applicant" or mon_new["bar"]["upcoming"]:
+                raise RuntimeError(f"bar info should reflect the new bar: {mon_new['bar']}")
+            ve._today = old_today
             # Now with analytics: subscribers per format, exact watch hours, eligibility.
             ve._MON_CACHE.clear()
 

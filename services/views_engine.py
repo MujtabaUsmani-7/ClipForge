@@ -534,7 +534,19 @@ def score_originality(upload_id, data, upload_meta=None, commentary_info=None):
 
 # ------------------------------------------------------------------ monetisation tracker
 MON_TTL_SECONDS = 300
-MON_GOALS = {"subscribers": 1000, "watch_hours": 4000, "shorts_views": 10_000_000}
+# YouTube Partner Program thresholds. The standard bar is 1,000 subscribers plus
+# either 4,000 public watch hours (365 days) or 10M Shorts views (90 days).
+# For new applicants from 2027-02-01 the ad-revenue bar rises to 8,000 watch hours
+# or 20M Shorts views (fan funding already unlocks at the 500-subscriber tier).
+MON_GOALS_STANDARD = {"subscribers": 1000, "watch_hours": 4000, "shorts_views": 10_000_000}
+MON_GOALS_NEW_APPLICANT = {"subscribers": 1000, "watch_hours": 8000, "shorts_views": 20_000_000}
+NEW_APPLICANT_FROM = _dt.date(2027, 2, 1)
+# Nearer subscriber milestones shown before the 1,000-subscriber goal so progress
+# feels reachable (16 subs, 8.8K views is a long way from 1,000).
+MON_MILESTONES = [
+    (100, "next: 100 subscribers"),
+    (500, "500-subscriber early tier — fan funding, not ad money yet"),
+]
 _MON_CACHE = {}
 _MON_LOCK = threading.Lock()
 ANALYTICS_SCOPE = getattr(youtube_auth, "ANALYTICS_SCOPE", "https://www.googleapis.com/auth/yt-analytics.readonly")
@@ -693,10 +705,25 @@ def _fetch_monetisation_data():
                 pass
 
     subs = channel.get("subscribers")
-    subs_goal = MON_GOALS["subscribers"]
+    # The ad-revenue bar switches to the new-applicant thresholds on NEW_APPLICANT_FROM.
+    new_bar = today >= NEW_APPLICANT_FROM
+    active_goals = MON_GOALS_NEW_APPLICANT if new_bar else MON_GOALS_STANDARD
+    subs_goal = active_goals["subscribers"]
     goals = []
+    # Nearer subscriber milestones first, so a small channel sees reachable next steps
+    # before the 1,000-subscriber Partner threshold.
+    for milestone, milestone_label in MON_MILESTONES:
+        goals.append({
+            "key": f"subs_{milestone}", "label": milestone_label, "current": subs,
+            "target": milestone,
+            "needed": (max(0, milestone - subs) if subs is not None else None),
+            "met": (subs is not None and subs >= milestone), "available": subs is not None,
+            "milestone": True,
+            "note": ("Subscriber count is hidden by YouTube." if subs is None
+                     else ("Reached ✓" if subs >= milestone else f"{max(0, milestone - subs)} more subscribers")),
+        })
     goals.append({
-        "key": "subscribers", "label": "Subscribers", "current": subs, "target": subs_goal,
+        "key": "subscribers", "label": "Subscribers (Partner threshold)", "current": subs, "target": subs_goal,
         "needed": (max(0, subs_goal - subs) if subs is not None else None),
         "met": (subs is not None and subs >= subs_goal), "available": subs is not None,
         "note": ("Subscriber count is hidden by YouTube." if subs is None else ""),
@@ -743,7 +770,7 @@ def _fetch_monetisation_data():
                 shorts_views += int(v.get("view_count") or 0)
         shorts_estimate = True
         shorts_note = "Estimate from lifetime views of Shorts uploaded in the last 90 days; exact Shorts views need YouTube Analytics."
-    shorts_target = MON_GOALS["shorts_views"]
+    shorts_target = active_goals["shorts_views"]
     goals.append({
         "key": "shorts_views", "label": "Shorts views (last 90 days)", "current": int(shorts_views),
         "target": shorts_target, "needed": max(0, shorts_target - int(shorts_views)),
@@ -754,16 +781,17 @@ def _fetch_monetisation_data():
     if analytics_ok:
         watch_minutes = sum(r["minutes"] for r in analytics_rows or [])
         watch_hours = round(watch_minutes / 60.0, 1)
+        watch_target = active_goals["watch_hours"]
         goals.append({
             "key": "watch_hours", "label": "Public watch hours (last 365 days)", "current": watch_hours,
-            "target": MON_GOALS["watch_hours"], "needed": max(0, round(MON_GOALS["watch_hours"] - watch_hours, 1)),
-            "met": watch_hours >= MON_GOALS["watch_hours"], "available": True, "estimate": False,
+            "target": watch_target, "needed": max(0, round(watch_target - watch_hours, 1)),
+            "met": watch_hours >= watch_target, "available": True, "estimate": False,
             "note": "From YouTube Analytics (last 365 days).",
         })
     else:
         goals.append({
             "key": "watch_hours", "label": "Public watch hours (last 365 days)", "current": None,
-            "target": MON_GOALS["watch_hours"], "needed": None, "met": False, "available": False,
+            "target": active_goals["watch_hours"], "needed": None, "met": False, "available": False,
             "estimate": False,
             "note": ("Reconnect YouTube in Settings and accept analytics access to track watch hours."
                      if not has_analytics else f"Analytics could not be read: {analytics_error[:160]}"),
@@ -811,11 +839,13 @@ def _fetch_monetisation_data():
                         "reconnect YouTube in Settings and accept analytics permission to see subscribers gained.")
         formats_title = "Formats by views (subscriber data needs YouTube Analytics)"
 
-    # Eligibility: 1,000 subscribers + (4,000 public watch hours / 12 months OR 10M Shorts views / 90 days).
+    # Eligibility: 1,000 subscribers + (4,000 public watch hours / 12 months OR 10M Shorts views / 90 days),
+    # or the new-applicant bar (8,000 watch hours OR 20M Shorts views) once its date passes.
     subs_met = subs is not None and subs >= subs_goal
     shorts_met = shorts_views >= shorts_target
     watch_goal = next(g for g in goals if g["key"] == "watch_hours")
     watch_met = bool(watch_goal["available"] and watch_goal["met"])
+    content_met = bool(shorts_met or watch_met)
     missing = []
     if not subs_met:
         missing.append("subscribers")
@@ -836,16 +866,43 @@ def _fetch_monetisation_data():
     if eligible:
         eligibility_note = "You meet the YouTube Partner Program thresholds shown here (YouTube makes the final decision)."
     elif eligible is False:
-        eligibility_note = "Still needed: " + ", ".join(missing) + "."
+        # Plain-language summary, e.g. "984 more subscribers, plus either the Shorts views or the watch hours."
+        bits = []
+        if not subs_met:
+            if subs is not None:
+                bits.append(f"{max(0, subs_goal - subs):,} more subscribers")
+            else:
+                bits.append("more subscribers (your subscriber count is hidden)")
+        if not content_met:
+            bits.append("either the Shorts views or the watch hours")
+        if len(bits) >= 2:
+            eligibility_note = f"{bits[0]}, plus {bits[1]}."
+        elif bits:
+            first = bits[0][0].upper() + bits[0][1:]
+            eligibility_note = first + "."
+        else:
+            eligibility_note = "Keep growing — review the goals below."
     else:
         eligibility_note = ("You meet the subscriber and estimated Shorts targets, but reconnect YouTube with analytics "
                             "access to confirm public watch hours.")
+    next_milestone = next(({"target": g["target"], "needed": g["needed"], "label": g["label"]}
+                           for g in goals if g.get("milestone") and not g["met"]), None)
+    bar_info = {
+        "key": "new_applicant" if new_bar else "standard",
+        "label": "New-applicant ad-revenue bar" if new_bar else "Current YouTube Partner bar",
+        "subscribers": subs_goal, "watch_hours": active_goals["watch_hours"],
+        "shorts_views": active_goals["shorts_views"], "switch_date": NEW_APPLICANT_FROM.isoformat(),
+        "upcoming": not new_bar,
+        "upcoming_watch_hours": MON_GOALS_NEW_APPLICANT["watch_hours"],
+        "upcoming_shorts_views": MON_GOALS_NEW_APPLICANT["shorts_views"],
+    }
     return {
         "ready": True, "analytics": analytics_ok, "analytics_scope": has_analytics,
         "analytics_error": analytics_error if has_analytics and not analytics_ok else "",
         "channel": channel, "goals": goals, "formats": formats, "formats_metric": formats_metric,
         "formats_title": formats_title, "formats_note": formats_note,
         "eligible": eligible, "eligibility_note": eligibility_note, "missing": missing,
+        "next_milestone": next_milestone, "bar": bar_info,
         "source": "YouTube Analytics + YouTube Data API" if analytics_ok else "YouTube Data API",
     }
 

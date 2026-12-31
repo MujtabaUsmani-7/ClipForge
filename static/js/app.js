@@ -710,10 +710,20 @@
     st.textContent = `Channel: ${d.channel.title} · ${d.source}`;
     body.hidden = false;
     const goals = $("mon-goals"); goals.replaceChildren();
+    // Next nearer goal (e.g. "next: 100 subscribers") so a small channel sees a reachable step.
+    const next = $("mon-next");
+    if (next) { next.replaceChildren(); next.hidden = true; }
+    if (d.next_milestone) {
+      const nm = d.next_milestone;
+      const need = (typeof nm.needed === "number") ? nm.needed : "your subscriber count";
+      const p = el("p", "mon-next-line", `Next: ${need} to reach ${nm.target} — ${nm.label}`);
+      next.append(p); next.hidden = false;
+    }
     (d.goals || []).forEach(g => {
-      const card = el("div", "mon-goal" + (g.met ? " met" : ""));
+      const card = el("div", "mon-goal" + (g.met ? " met" : "") + (g.milestone ? " milestone" : ""));
       const top = el("div", "mon-goal-top");
       top.append(el("span", "", g.label));
+      if (g.milestone) top.append(el("span", "mon-goal-tag", g.label.includes("500") ? "early tier" : "nearer goal"));
       let cur = "Unavailable";
       if (g.available && g.current != null) {
         const show = (x) => g.key === "watch_hours" ? Number(x).toLocaleString(undefined, { maximumFractionDigits: 1 }) : compactNum(x);
@@ -734,6 +744,15 @@
       card.append(el("p", "mon-goal-note", note));
       goals.append(card);
     });
+    // Bar context: current thresholds, or the upcoming new-applicant bar.
+    const barNote = $("mon-bar-note");
+    if (barNote) {
+      if (d.bar && d.bar.upcoming) {
+        barNote.textContent = `Heads up: from ${d.bar.switch_date}, the new-applicant ad-revenue bar becomes ${d.bar.upcoming_watch_hours.toLocaleString()} public watch hours or ${d.bar.upcoming_shorts_views.toLocaleString()} Shorts views (fan funding already unlocks at the 500-subscriber tier).`;
+      } else if (d.bar && d.bar.label) {
+        barNote.textContent = d.bar.label + ` — ${d.bar.subscribers.toLocaleString()} subscribers, ${d.bar.watch_hours.toLocaleString()} public watch hours or ${d.bar.shorts_views.toLocaleString()} Shorts views.`;
+      } else barNote.textContent = "";
+    }
     const elig = $("mon-eligibility");
     elig.textContent = d.eligibility_note || "";
     const dateInput = $("mon-goal-date");

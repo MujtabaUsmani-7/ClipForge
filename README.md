@@ -368,6 +368,11 @@ All six tools live in the **Views Engine** category, next to the CC finder.
   the app: 1,000 subscribers and either 4,000 public watch hours in 12 months or 10 million Shorts
   views in 90 days. It shows each goal's current value, progress bar and how much is still needed,
   your goal date and days left, and a breakdown of which formats bring in the most subscribers.
+  Nearer subscriber milestones (next: 100, then the 500-subscriber early tier that unlocks fan
+  funding but not ad money) are shown before the 1,000 threshold. From Feb 1, 2027 the ad-revenue
+  bar for new applicants switches automatically to 8,000 public watch hours or 20 million Shorts
+  views. The eligibility note is plain language, e.g.
+  "750 more subscribers, plus either the Shorts views or the watch hours."
   Subscribers-by-format and watch hours need YouTube Analytics (`yt-analytics.readonly`), which the
   app requests when you connect/reconnect YouTube; without that scope the tracker says so and falls
   back to estimated Shorts views and views-by-format. Shorts views are views of uploads up to 60

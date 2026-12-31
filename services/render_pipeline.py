@@ -6,7 +6,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import config
-from services import jobs, youtube_fetch
+from services import commentary, jobs, youtube_fetch
 from services.attribution import build_description
 from services.clip_generator import needs_analysis, render_clip, resolve_camera
 from services.framing import plan_framing
@@ -97,6 +97,8 @@ def run_render(job_id: str):
         upload_meta = json.loads((config.UPLOAD_DIR / f"{upload_id}.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         pass
+    # Active Commentary studio recording for this source (voiceover or facecam).
+    commentary_rec = commentary.active_for(upload_id, upload_meta)
     source_video_id = str(upload_meta.get("source_video_id") or "")
     if not source_video_id:
         match = re.search(r"(?:v=|/shorts/|youtu\.be/)([A-Za-z0-9_-]{11})",
@@ -184,10 +186,11 @@ def run_render(job_id: str):
         info = render_clip(render_path, render_meta, render_clip_data, fmt, opts, render_words,
                            work, out_dir / filename, metadata,
                            on_progress=lambda f, k=key: jobs.update_stage(job_id, k, progress=f, detail=f"{int(f * 100)}%"),
-                           plan=plan)
+                           plan=plan, commentary=commentary_rec)
         size_mb = round((out_dir / filename).stat().st_size / 1024 / 1024, 1)
         entry = {"index": clip["index"], "filename": filename, "size_mb": size_mb,
                  "width": info["width"], "height": info["height"], "source_note": source_note,
+                 "commentary": info.get("commentary") or "",
                  "url": f"/media/outputs/{upload_id}/{filename}",
                  "download_url": f"/media/outputs/{upload_id}/{filename}?download=1",
                  "framing_note": info["geometry_note"], "encoder": info.get("encoder", "libx264"),

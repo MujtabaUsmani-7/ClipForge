@@ -24,7 +24,7 @@ import urllib.parse
 import urllib.request
 
 import config
-from services import youtube_auth
+from services import views_engine, youtube_auth
 from services.attribution import build_description
 
 API_BASE = "https://www.googleapis.com/youtube/v3"
@@ -32,6 +32,7 @@ CC_LICENSE = "creativeCommon"
 CC_LABEL = "Creative Commons Attribution (reuse allowed with credit)"
 WINDOWS = {"30d": 30, "90d": 90, "365d": 365, "any": None}
 DURATIONS = {"any": "", "short": "short", "medium": "medium", "long": "long"}
+SORTS = ("rising", "views")            # "rising" = views/hour + views vs channel size + freshness
 MIN_VIEW_CHOICES = (0, 100_000, 250_000, 500_000, 1_000_000, 5_000_000)
 MAX_RESULTS = 24
 CACHE_TTL_SECONDS = 600
@@ -295,7 +296,7 @@ def _http_json(url, timeout=30):
         raise DiscoverError("YouTube returned an unexpected answer.") from exc
 
 
-def _clean_params(query, min_views, window, duration, max_results):
+def _clean_params(query, min_views, window, duration, max_results, sort="rising"):
     q = _clean(query, 80)
     try:
         min_views = int(min_views)
@@ -307,26 +308,39 @@ def _clean_params(query, min_views, window, duration, max_results):
         raise DiscoverError("Choose a valid time window (30 days, 90 days, a year, or any time).")
     if duration not in DURATIONS:
         raise DiscoverError("Choose a valid video length.")
+    if sort not in SORTS:
+        raise DiscoverError("Choose a valid ranking (rising or most viewed).")
     try:
         max_results = min(MAX_RESULTS, max(1, int(max_results)))
     except (TypeError, ValueError):
         max_results = 18
-    return q, min_views, window, duration, max_results
+    return q, min_views, window, duration, max_results, sort
 
 
-def search(query="", min_views=100_000, window="90d", duration="any", max_results=18):
-    """Find popular Creative Commons source videos.
+def _fetch_channels(channel_ids):
+    """Channel sizes for views-vs-channel-size ranking (1 quota unit per 50 channels)."""
+    ids = [cid for cid in dict.fromkeys(channel_ids) if re.match(r"^[A-Za-z0-9_-]{10,64}$", cid or "")]
+    channels = {}
+    for i in range(0, len(ids), 50):
+        data = _api_get("channels", {"part": "snippet,statistics", "id": ",".join(ids[i:i + 50])})
+        channels.update(views_engine.parse_channels(data))
+    return channels
 
-    Returns safe result cards with freshly written captions and credit-ready
-    descriptions. Results are cached briefly to protect the daily API quota.
+
+def search(query="", min_views=100_000, window="90d", duration="any", max_results=18, sort="rising"):
+    """Find Creative Commons source videos and score them as rising clips.
+
+    Ranking is by rising score (views/hour, views relative to channel size and
+    freshness) unless ``sort="views"`` is passed. Each card also carries three
+    hooks and rising metrics. Results are cached briefly to protect quota.
     """
-    q, min_views, window, duration, max_results = _clean_params(
-        query, min_views, window, duration, max_results)
+    q, min_views, window, duration, max_results, sort = _clean_params(
+        query, min_views, window, duration, max_results, sort)
     auth = auth_mode()
     if auth == "none":
         raise DiscoverError(status().get("message") or "YouTube is not connected.")
     cache_key = json.dumps({"q": q.lower(), "min_views": min_views, "window": window,
-                            "duration": duration, "max": max_results}, sort_keys=True)
+                            "duration": duration, "max": max_results, "sort": sort}, sort_keys=True)
     now = time.time()
     with _CACHE_LOCK:
         cached = _CACHE.get(cache_key)
@@ -355,12 +369,29 @@ def search(query="", min_views=100_000, window="90d", duration="any", max_result
         if vid and re.match(r"^[A-Za-z0-9_-]{11}$", vid) and vid not in ids:
             ids.append(vid)
     items = []
+    channel_note = ""
     if ids:
         details = _api_get("videos", {"part": "snippet,statistics,contentDetails,status",
                                       "id": ",".join(ids[:50])})
-        items = filter_videos(details.get("items") or [], min_views, max_results)
+        # Rank every qualifying candidate before cutting to the result limit.
+        candidates = filter_videos(details.get("items") or [], min_views, 50)
+        channels = {}
+        if candidates:
+            try:
+                channels = _fetch_channels([c.get("channel_id") for c in candidates])
+            except Exception as exc:           # quota / permissions: still show the cards
+                channel_note = f"Channel sizes are unavailable right now ({_clean(str(exc), 140)})."
+        stamp = time.time()
+        for item in candidates:
+            views_engine.enrich_item(item, channels.get(item.get("channel_id")), stamp)
+        if sort == "rising":
+            candidates.sort(key=lambda x: (x.get("rise_score") or 0, x.get("view_count") or 0), reverse=True)
+        else:
+            candidates.sort(key=lambda x: x.get("view_count") or 0, reverse=True)
+        items = candidates[:max_results]
     result = {"ok": True, "items": items, "count": len(items), "query": q,
-              "min_views": min_views, "window": window, "duration": duration,
+              "min_views": min_views, "window": window, "duration": duration, "sort": sort,
+              "channel_note": channel_note,
               "min_views_label": format_views(min_views) if min_views else "any views",
               "cached": False}
     with _CACHE_LOCK:

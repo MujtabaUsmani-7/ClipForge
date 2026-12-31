@@ -260,7 +260,8 @@ def _punch_expression(punch, fps):
     return "1+" + "+".join(terms) if terms else "1"
 
 
-def build_filter(geo, out_w, out_h, subs_file, src_fps, src_w, src_h, work_dir, clip_index, pad="blur"):
+def build_filter(geo, out_w, out_h, subs_file, src_fps, src_w, src_h, work_dir, clip_index, pad="blur",
+                 facecam=False):
     fps_num = float(src_fps or 30.0)
     if fps_num > 30.5:
         fps_num = 30.0
@@ -326,6 +327,11 @@ def build_filter(geo, out_w, out_h, subs_file, src_fps, src_w, src_h, work_dir, 
         chain += (f";[v0]zoompan=z='{expr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:"
                   f"s={out_w}x{out_h}:fps={fps_num:g}[vp]")
         tail = "vp"
+    if facecam:
+        # Commentary studio facecam (second input): picture-in-picture in the bottom-right corner.
+        fw = max(2, int(out_w * 0.28) // 2 * 2)
+        chain += f";[1:v]scale={fw}:-2[fc];[{tail}][fc]overlay=W-w-16:H-h-16:shortest=0[vf]"
+        tail = "vf"
     chain += f";[{tail}]ass={subs_file}[v]" if subs_file else f";[{tail}]null[v]"
     return chain
 
@@ -345,8 +351,14 @@ def _codec_args(encoder, crf):
     return ["-c:v", "libx264", "-preset", "veryfast", "-crf", str(crf)]
 
 
-def render_clip(video_path, meta, clip, fmt, settings, words, work_dir, out_path, metadata, on_progress=None, plan=None):
-    """Render one clip. `clip` = {index, start, end, camera, sub_style, pad_style}. Returns an info dict."""
+def render_clip(video_path, meta, clip, fmt, settings, words, work_dir, out_path, metadata, on_progress=None, plan=None,
+                commentary=None):
+    """Render one clip. `clip` = {index, start, end, camera, sub_style, pad_style}. Returns an info dict.
+
+    ``commentary`` is an optional Commentary studio recording ({kind, path}): a
+    voiceover is mixed over the source audio, a facecam is mixed in as a
+    picture-in-picture in the bottom-right corner.
+    """
     work_dir = Path(work_dir)
     start, end = float(clip["start"]), float(clip["end"])
     dur = end - start
@@ -363,14 +375,34 @@ def render_clip(video_path, meta, clip, fmt, settings, words, work_dir, out_path
             subs_file = f"subs_{clip['index']}.ass"
             (work_dir / subs_file).write_text(ass, encoding="utf-8")
 
+    # Commentary studio recording (if any): voiceover audio, facecam video + audio.
+    rec_path = None
+    rec_kind = ""
+    if isinstance(commentary, dict) and commentary.get("path"):
+        candidate = Path(commentary["path"])
+        if candidate.is_file():
+            rec_path, rec_kind = candidate, ("face" if commentary.get("kind") == "face" else "voice")
+    has_src_audio = bool(meta.get("has_audio", True))
+
     graph = build_filter(geo, out_w, out_h, subs_file, meta.get("fps"), meta["width"], meta["height"],
-                         work_dir, clip["index"], pad=pad)
+                         work_dir, clip["index"], pad=pad, facecam=(rec_kind == "face"))
+    if rec_path:
+        trim = f"atrim=0:{dur:.3f},asetpts=PTS-STARTPTS"
+        graph += f";[1:a]{trim},volume=1.0,apad,atrim=0:{dur:.3f}[cv]"
+        if has_src_audio:
+            graph += (f";[0:a]volume=0.35,apad,atrim=0:{dur:.3f}[oa]"
+                      f";[oa][cv]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[aout]")
+        else:
+            graph += ";[cv]alimiter=limit=0.95[aout]"
     crf = {1080: "20", 720: "22", 480: "24"}.get(settings["quality"], "22")
 
     def compose(encoder):
-        args = ["-ss", f"{start:.2f}", "-i", str(video_path), "-t", f"{dur:.2f}",
-                "-filter_complex", graph, "-map", "[v]", "-map", "0:a:0?"]
-        if settings["audio_enhance"]:
+        args = ["-ss", f"{start:.2f}", "-i", str(video_path)]
+        if rec_path:
+            args += ["-i", str(rec_path)]
+        args += ["-t", f"{dur:.2f}", "-filter_complex", graph,
+                 "-map", "[v]", "-map", "[aout]" if rec_path else "0:a:0?"]
+        if settings["audio_enhance"] and not rec_path:
             args += ["-af", "highpass=f=80,loudnorm=I=-16:TP=-1.5:LRA=11"]
         args += _codec_args(encoder, crf)
         args += ["-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-ar", "48000",
@@ -394,4 +426,5 @@ def render_clip(video_path, meta, clip, fmt, settings, words, work_dir, out_path
         run_ffmpeg(compose("libx264"), dur, on_progress=on_progress, cwd=str(work_dir))
         used_encoder = "libx264"
     return {"geometry_note": geo["note"], "geometry_mode": geo["mode"], "subtitle_lines": sub_lines,
-            "width": out_w, "height": out_h, "encoder": used_encoder}
+            "width": out_w, "height": out_h, "encoder": used_encoder,
+            "commentary": rec_kind if rec_path else ""}

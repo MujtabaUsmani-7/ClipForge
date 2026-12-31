@@ -4,6 +4,7 @@ client_secret.json
 uploads/*
 work/*
 outputs/*
+views/*
 !uploads/.gitkeep
 !work/.gitkeep
 !outputs/.gitkeep

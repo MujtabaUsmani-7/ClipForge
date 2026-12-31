@@ -14,7 +14,7 @@
     <a class="brand" href="#top"><span class="logo">▶</span> ClipForge</a>
     <nav aria-label="Main">
       <a href="#start">Start</a>
-      <a href="#discover">Find CC videos</a>
+      <a href="#discover">Views Engine</a>
       <a href="#how">How it works</a>
       <a href="#features">Features</a>
       <a href="#help">Help</a>
@@ -50,8 +50,8 @@
         <span class="category-name">Make Your Clips</span>
       </button>
       <button id="cat-cc" class="category-tab" type="button" role="tab" aria-selected="false" aria-controls="discover" data-category="cc" tabindex="-1">
-        <span class="category-kicker">Discover</span>
-        <span class="category-name">Find CC Videos</span>
+        <span class="category-kicker">Discover &amp; grow</span>
+        <span class="category-name">Views Engine</span>
       </button>
     </div>
 
@@ -368,15 +368,22 @@
 
     </div>
 
-    <!-- CREATIVE COMMONS DISCOVERY -->
+    <!-- VIEWS ENGINE: rising CC clips + growth tools -->
     <section class="section" id="discover" aria-labelledby="discover-title" role="tabpanel" hidden>
-      <h2 id="discover-title">Find Creative Commons videos</h2>
-      <p class="section-sub">Search popular YouTube videos that their uploaders marked as Creative Commons. Pick one, check the licence, then clip it and publish through the same credit and permission steps as any other video.</p>
+      <h2 id="discover-title">Views Engine</h2>
+      <p class="section-sub">Find Creative Commons videos that are <em>rising right now</em>, then turn each one into a clip that is genuinely yours: hooks, commentary studio, series builder, originality meter and a monetisation tracker. Choose a video, check the licence, and publish through the same credit and permission steps as any other video.</p>
       <div class="card discover-card">
         <div class="discover-controls">
           <div class="field discover-query">
             <label for="discover-query">Topic or keyword</label>
             <input id="discover-query" type="text" maxlength="80" placeholder="e.g. nature timelapse, cooking, city walk" autocomplete="off">
+          </div>
+          <div class="field">
+            <label for="discover-sort">Ranking</label>
+            <select id="discover-sort">
+              <option value="rising" selected>Rising now</option>
+              <option value="views">Most viewed</option>
+            </select>
           </div>
           <div class="field">
             <label for="discover-min-views">Minimum views</label>
@@ -409,18 +416,97 @@
           </div>
           <div class="field discover-go-field">
             <label for="discover-go">&nbsp;</label>
-            <button id="discover-go" class="btn primary" type="button">Find CC videos</button>
+            <button id="discover-go" class="btn primary" type="button">Find rising CC videos</button>
           </div>
         </div>
         <div class="discover-status-row">
           <p id="discover-status" class="muted small" role="status">Checking whether YouTube search is available…</p>
           <button id="discover-settings" class="btn small" type="button" hidden>Open YouTube settings</button>
         </div>
+        <p class="muted small rising-help"><strong>Rising now</strong> ranks by views per hour, views relative to the channel’s subscriber count, and freshness — so a new clip from a small channel can beat an old video with millions of views. Every card includes three opening lines for the first two seconds.</p>
         <div class="note cc-note">
           <strong>What “Creative Commons” means here:</strong> YouTube’s official API reports the video’s licence as Creative Commons. That is <em>not</em> the same as copyright-free: most Creative Commons videos still require credit and a link to the original, the uploader can change the licence at any time, and music, clips or logos inside the video may have separate terms. Check the video page and licence before you publish.
         </div>
         <p id="discover-msg" class="msg" role="status" hidden></p>
         <div id="discover-results" class="discover-results" hidden></div>
+      </div>
+
+      <div class="views-grid">
+        <!-- MONETISATION TRACKER -->
+        <article class="card views-card" id="monetisation-panel" aria-labelledby="mon-title">
+          <div class="views-head">
+            <div><span class="views-kicker">Monetisation tracker</span><h3 id="mon-title">How far to YouTube Partner money</h3></div>
+            <button id="mon-refresh" class="btn small" type="button">Refresh</button>
+          </div>
+          <p id="mon-status" class="muted small" role="status">Connect YouTube to see subscribers, views still needed and days left.</p>
+          <div id="mon-body" hidden>
+            <div id="mon-goals" class="mon-goals"></div>
+            <p id="mon-eligibility" class="note"></p>
+            <div class="mon-goal-row">
+              <div class="field"><label for="mon-goal-date">Goal date</label><input id="mon-goal-date" type="date"></div>
+              <button id="mon-goal-save" class="btn small" type="button">Save goal date</button>
+              <span id="mon-days" class="muted small" role="status"></span>
+            </div>
+            <h4 id="mon-formats-title">Which formats bring in the most subscribers</h4>
+            <p id="mon-formats-note" class="muted small"></p>
+            <div id="mon-formats" class="mon-formats"></div>
+          </div>
+          <p id="mon-msg" class="msg" role="status" hidden></p>
+        </article>
+
+        <!-- SERIES BUILDER -->
+        <article class="card views-card" id="series-panel" aria-labelledby="series-title">
+          <div class="views-head">
+            <div><span class="views-kicker">Series builder</span><h3 id="series-title">Give viewers a reason to subscribe</h3></div>
+          </div>
+          <p class="muted small">One niche, one repeatable format. Every episode is numbered for you — for example “Why this went wrong, part 4” — so viewers know there is a next one to subscribe for.</p>
+          <div class="field"><label for="series-select">Series</label><select id="series-select"><option value="">＋ New series…</option></select></div>
+          <div class="field two">
+            <div><label for="series-name">Series name</label><input id="series-name" type="text" maxlength="60" placeholder="e.g. Why this went wrong"></div>
+            <div><label for="series-niche">Niche</label><input id="series-niche" type="text" maxlength="80" placeholder="e.g. retro tech fails"></div>
+          </div>
+          <div class="field"><label for="series-format">Repeatable title format (use {series}, {topic}, {part})</label><input id="series-format" type="text" maxlength="120" list="series-presets" placeholder="{series} — {topic} (Part {part})"><datalist id="series-presets"></datalist></div>
+          <div class="field two">
+            <div><label for="series-next">Next part number</label><input id="series-next" type="number" min="1" max="9999" value="1"></div>
+            <div><label for="series-topic">This episode’s topic</label><input id="series-topic" type="text" maxlength="70" placeholder="e.g. the hoverboard recall"></div>
+          </div>
+          <div class="views-actions">
+            <button id="series-save" class="btn small" type="button">Save series</button>
+            <button id="series-build" class="btn small primary" type="button">Build next episode</button>
+            <button id="series-delete" class="btn small danger" type="button" hidden>Delete series</button>
+          </div>
+          <p id="series-msg" class="msg" role="status" hidden></p>
+          <div id="series-out" class="series-out" hidden></div>
+        </article>
+
+        <!-- COMMENTARY STUDIO + HOOKS -->
+        <article class="card views-card views-wide" id="studio-panel" aria-labelledby="studio-heading">
+          <div class="views-head">
+            <div><span class="views-kicker">Commentary studio &amp; hook generator</span><h3 id="studio-heading">Turn a repost into something that is yours</h3></div>
+          </div>
+          <p class="muted small">This is the part that can qualify a Creative Commons clip for monetisation. Pick a video from the results above (or use your current source), rewrite the suggested script in your own words, and record a voiceover or facecam reaction right here. The active recording is mixed into clips rendered from that source and counts toward the originality meter.</p>
+          <div class="studio-pick">
+            <div class="studio-current"><span class="muted small">Working on</span> <strong id="studio-current-title">No video selected</strong> <span id="studio-meta" class="muted small"></span></div>
+            <button id="studio-current" class="btn small" type="button">Use current source</button>
+          </div>
+          <p id="studio-msg" class="msg" role="status" hidden></p>
+          <div id="studio-hooks" class="hook-list" hidden></div>
+          <div class="studio-script" id="studio-script-wrap" hidden>
+            <div class="desc-head"><span class="discover-copy-label">Suggested script — rewrite it in your own words</span><button id="studio-script-copy" class="btn small" type="button">Copy script</button></div>
+            <ol id="studio-script" class="script-list"></ol>
+          </div>
+          <div class="studio-record" id="studio-record" hidden>
+            <div class="views-actions">
+              <button id="studio-rec-voice" class="btn small primary" type="button">● Record voiceover</button>
+              <button id="studio-rec-face" class="btn small" type="button">● Record facecam reaction</button>
+              <button id="studio-rec-stop" class="btn small danger" type="button" hidden>■ Stop recording</button>
+              <span id="studio-rec-timer" class="muted small" role="timer"></span>
+            </div>
+            <video id="studio-preview" class="studio-preview" playsinline muted hidden></video>
+            <p id="studio-rec-note" class="muted small">Your browser will ask for microphone (and camera) permission. Nothing is uploaded anywhere except this computer.</p>
+          </div>
+          <div id="studio-recordings" class="studio-recordings"></div>
+        </article>
       </div>
     </section>
 
@@ -668,6 +754,23 @@
         <div><label class="toggle"><input type="checkbox" id="yt-publish-kids"> Made for kids</label></div>
       </div>
       <p class="muted small">The credit and disclaimer are already in the description. Add hashtags at the end if you like. The default is Private.</p>
+      <div class="orig-box" id="orig-box">
+        <div class="orig-head">
+          <span class="discover-copy-label">Originality meter</span>
+          <strong id="orig-score" aria-live="polite">Checking…</strong>
+        </div>
+        <div class="progress"><div id="orig-bar" role="progressbar" aria-label="Originality score" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"></div></div>
+        <p id="orig-status" class="muted small" role="status">Checking what makes this clip yours…</p>
+        <ul id="orig-pillars" class="orig-pillars"></ul>
+        <div class="orig-extras">
+          <label class="toggle"><input type="checkbox" id="orig-edits"> I made extra edits outside ClipForge</label>
+          <label class="toggle"><input type="checkbox" id="orig-text"> I added my own on-screen text or script</label>
+          <label class="toggle"><input type="checkbox" id="orig-series"> This clip is part of my series</label>
+          <label class="toggle"><input type="checkbox" id="orig-comparison"> I add a comparison or extra context</label>
+          <div class="field" id="orig-note-field" hidden><label for="orig-note">What comparison or extra context do you add? (at least 10 characters)</label><input id="orig-note" type="text" maxlength="400" placeholder="e.g. compared with the 2024 version, which fixed the battery"></div>
+        </div>
+        <p class="muted small">A Creative Commons clip needs 50/100 to be uploaded. A recording saved in the Commentary studio counts automatically for voice; manual crop keyframes count for edits. “Just cropped and captioned” scores 0.</p>
+      </div>
       <div id="yt-publish-progress" class="progress" hidden><div id="yt-publish-bar" role="progressbar" aria-label="YouTube upload progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"></div></div>
       <p id="yt-publish-msg" class="msg" role="status" hidden></p>
       <p id="yt-publish-result" class="msg ok" hidden><a id="yt-publish-link" href="#" target="_blank" rel="noopener"></a></p>

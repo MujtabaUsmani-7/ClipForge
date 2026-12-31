@@ -15,8 +15,8 @@ from flask import (Flask, Response, abort, jsonify, redirect, render_template, r
                    url_for)
 
 import config
-from services import (ai_clips, jobs, youtube_auth, youtube_discover, youtube_fetch, youtube_pipeline,
-                      youtube_upload)
+from services import (ai_clips, commentary, jobs, views_engine, youtube_auth, youtube_discover, youtube_fetch,
+                      youtube_pipeline, youtube_upload)
 from services.attribution import AttributionError, build_description, clean_attribution
 from services.framing import plan_framing
 from services.pipeline import load_analysis, rank, run_pipeline
@@ -59,6 +59,18 @@ def cleanup_old_files():
                     shutil.rmtree(f) if f.is_dir() else f.unlink()
             except OSError:
                 pass
+    commentary.cleanup_old(cutoff)
+
+
+def read_upload_meta(upload_id: str) -> dict:
+    """The small JSON record saved with a YouTube download (source video id, licence...)."""
+    if not ID_RE.match(upload_id or ""):
+        return {}
+    try:
+        data = json.loads((config.UPLOAD_DIR / f"{upload_id}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def find_upload(upload_id: str):
@@ -215,9 +227,12 @@ def require_json_for_api_writes():
 
     A cross-site HTML form cannot send Content-Type: application/json, and a
     cross-site fetch that tries triggers a CORS preflight this app never allows.
-    /api/upload is the one exception: it is a multipart file upload.
+    /api/upload and the commentary recording upload are the exceptions: both
+    are multipart file uploads.
     """
-    if (request.path.startswith("/api/") and request.path != "/api/upload"
+    is_recording = (request.path.startswith("/api/commentary/")
+                    and request.mimetype == "multipart/form-data")
+    if (request.path.startswith("/api/") and request.path != "/api/upload" and not is_recording
             and request.method in ("POST", "PUT", "PATCH", "DELETE") and not request.is_json):
         return error("This action needs a JSON request (Content-Type: application/json).", 415)
 
@@ -363,11 +378,160 @@ def discover():
             min_views=request.args.get("min_views", 100_000),
             window=request.args.get("window", "90d"),
             duration=request.args.get("duration", "any"),
-            max_results=request.args.get("max_results", 18))
+            max_results=request.args.get("max_results", 18),
+            sort=request.args.get("sort", "rising"))
     except youtube_discover.DiscoverError as exc:
         return jsonify({"ok": False, "error": str(exc),
                         "discover": youtube_discover.status()}), 400
     return jsonify(result)
+
+
+# ------------------------------------------------------------------ Views Engine
+@app.route("/api/views/hooks", methods=["GET"])
+def views_hooks():
+    """Three two-second opening lines for any title (works for uploads too, not only CC videos)."""
+    title = str(request.args.get("title") or "").strip()
+    if not title:
+        return error("Enter a clip title or topic first.")
+    channel = str(request.args.get("channel") or "").strip()
+    item = {"title": title[:180], "channel": channel[:100]}
+    return jsonify({"ok": True, "hooks": views_engine.generate_hooks(title, channel), "item": item})
+
+
+@app.route("/api/views/script", methods=["GET"])
+def views_script():
+    """Suggested commentary script for a clip (rewrite it in your own words)."""
+    title = str(request.args.get("title") or "").strip()
+    if not title:
+        return error("Enter a clip title or topic first.")
+    channel = str(request.args.get("channel") or "").strip()
+    try:
+        hooks = json.loads(request.args.get("hooks") or "null")
+    except ValueError:
+        hooks = None
+    item = {"title": title[:180], "channel": channel[:100]}
+    if isinstance(hooks, list) and len(hooks) == 3 and all(isinstance(h, dict) and h.get("text") for h in hooks):
+        item["hooks"] = hooks
+    result = views_engine.suggested_script(item)
+    key = str(request.args.get("key") or "").strip()
+    if key:
+        try:
+            result["commentary"] = commentary.state(key)
+        except commentary.CommentaryError:
+            pass
+    return jsonify(result)
+
+
+# ------------------------------ Commentary studio (browser recordings) ----------
+@app.route("/api/commentary/<key>", methods=["GET"])
+def commentary_state(key):
+    try:
+        return jsonify({"ok": True, **commentary.state(key)})
+    except commentary.CommentaryError as exc:
+        return error(str(exc))
+
+
+@app.route("/api/commentary/<key>", methods=["POST"])
+def commentary_upload(key):
+    """Save a voiceover or facecam recording made with the browser's MediaRecorder."""
+    kind = request.form.get("kind", "")
+    try:
+        state = commentary.save_recording(key, kind, request.files.get("file"))
+    except commentary.CommentaryError as exc:
+        return error(str(exc))
+    return jsonify({"ok": True, "message": "Recording saved. It will be mixed into clips rendered from this source.",
+                    **state})
+
+
+@app.route("/api/commentary/<key>/active", methods=["POST"])
+def commentary_active(key):
+    data = request.get_json(silent=True) or {}
+    try:
+        return jsonify({"ok": True, **commentary.set_active(key, str(data.get("filename") or ""))})
+    except commentary.CommentaryError as exc:
+        return error(str(exc))
+
+
+@app.route("/api/commentary/<key>/delete", methods=["POST"])
+def commentary_delete(key):
+    data = request.get_json(silent=True) or {}
+    try:
+        return jsonify({"ok": True, **commentary.delete_recording(key, str(data.get("filename") or ""))})
+    except commentary.CommentaryError as exc:
+        return error(str(exc))
+
+
+@app.route("/media/commentary/<key>/<filename>")
+def serve_commentary(key, filename):
+    path = commentary.file_path(key, filename)
+    if path is None:
+        abort(404)
+    mime = "video/mp4" if path.suffix == ".mp4" else ("audio/ogg" if path.suffix == ".ogg" else "video/webm")
+    return send_file(path, conditional=True, mimetype=mime)
+
+
+# ------------------------------ Series builder -----------------------------------
+@app.route("/api/series", methods=["GET"])
+def series_list():
+    return jsonify(views_engine.list_series())
+
+
+@app.route("/api/series", methods=["POST"])
+def series_save():
+    data = request.get_json(silent=True) or {}
+    try:
+        return jsonify(views_engine.save_series(data))
+    except ValueError as exc:
+        return error(str(exc))
+
+
+@app.route("/api/series/<sid>/delete", methods=["POST"])
+def series_delete(sid):
+    try:
+        return jsonify(views_engine.delete_series(str(sid or "")))
+    except ValueError as exc:
+        return error(str(exc))
+
+
+@app.route("/api/series/<sid>/episode", methods=["POST"])
+def series_episode(sid):
+    data = request.get_json(silent=True) or {}
+    try:
+        return jsonify(views_engine.build_episode(str(sid or ""), data))
+    except ValueError as exc:
+        return error(str(exc))
+
+
+# ------------------------------ Originality meter ---------------------------------
+@app.route("/api/originality/score", methods=["POST"])
+def originality_score():
+    data = request.get_json(silent=True) or {}
+    upload_id = str(data.get("upload_id") or "")
+    upload_meta = read_upload_meta(upload_id)
+    # The publish form may not know the licence yet: fall back to the selected source.
+    if not upload_meta.get("license") and data.get("license") == "creativeCommon":
+        upload_meta = {**upload_meta, "license": "creativeCommon"}
+    key = str(data.get("key") or "")
+    if key and not upload_meta.get("source_video_id"):
+        upload_meta = {**upload_meta, "source_video_id": key}
+    return jsonify(views_engine.score_originality(upload_id, data, upload_meta))
+
+
+# ------------------------------ Monetisation tracker ------------------------------
+@app.route("/api/monetisation", methods=["GET"])
+def monetisation_status():
+    force = request.args.get("force") in ("1", "true", "yes")
+    return jsonify({"ok": True, **views_engine.monetisation(force=force)})
+
+
+@app.route("/api/monetisation/goal", methods=["POST"])
+def monetisation_goal():
+    data = request.get_json(silent=True) or {}
+    try:
+        saved = views_engine.set_goal_date(data.get("goal_date") or "")
+    except ValueError as exc:
+        return error(str(exc))
+    return jsonify({"ok": True, **saved, "monetisation": views_engine.monetisation()})
 
 
 @app.route("/oauth/youtube/start")
@@ -433,6 +597,18 @@ def youtube_publish():
         return error("The description must keep the disclaimer text. Keep the generated description.")
     if privacy not in ("private", "unlisted", "public"):
         return error("Choose private, unlisted or public.")
+
+    # Originality gate: a clip made from a Creative Commons source must contain
+    # real added value (voice, edits, text, comparison) before it can be uploaded.
+    # The voice signal is checked server-side from the Commentary studio storage.
+    upload_meta = read_upload_meta(upload_id)
+    if upload_meta.get("license") == "creativeCommon" or data.get("license") == "creativeCommon":
+        meta_for_gate = upload_meta if upload_meta.get("license") == "creativeCommon" else {
+            **upload_meta, "license": "creativeCommon"}
+        originality = views_engine.score_originality(upload_id, data, meta_for_gate)
+        if not originality["pass"]:
+            return jsonify({"ok": False, "error": originality["message"],
+                            "originality": originality}), 400
 
     options = {"upload_id": upload_id, "filename": filename, "title": title,
                "description": description, "privacy": privacy,
@@ -924,6 +1100,7 @@ def cleanup_everything():
                 removed += 1
             except OSError:
                 pass
+    commentary.cleanup_all()
     return jsonify({"ok": True, "removed": removed, "freed_mb": round(freed / 1024 / 1024, 1)})
 
 

@@ -292,6 +292,8 @@ def main():
                                   ("abcdefghijk", "bcdefghijkl", "cdefghijklm", "ddefghijklm", "eefghijklmn")]}
             if resource == "videos":
                 return {"items": [standard, low, good_lo, live, good_hi]}
+            if resource == "channels":
+                return {"items": []}
             raise AssertionError("unexpected resource " + resource)
 
         saved = (yd.auth_mode, yd._api_get, config.YOUTUBE_API_KEY,
@@ -399,6 +401,321 @@ def main():
              youtube_auth._load_token, youtube_auth._refresh, youtube_auth._api_request) = saved
             yd.clear_cache()
     check("Creative Commons discovery and licence text", discover_cc)
+
+    def views_tools():
+        import datetime as dt
+        import config
+        import app as app_module
+        from services import commentary, views_engine as ve, youtube_auth, youtube_discover as yd
+
+        saved_dirs = (config.VIEWS_DIR, config.UPLOAD_DIR, config.OUTPUT_DIR, config.WORK_DIR)
+        config.VIEWS_DIR, config.UPLOAD_DIR = tmp / "views", tmp / "uploads"
+        config.OUTPUT_DIR, config.WORK_DIR = tmp / "outputs", tmp / "work"
+        for folder in (config.VIEWS_DIR, config.UPLOAD_DIR, config.OUTPUT_DIR, config.WORK_DIR):
+            folder.mkdir(parents=True, exist_ok=True)
+        saved_mon = (ve._today, youtube_auth.status, youtube_auth.api_get, youtube_auth.analytics_get)
+        saved_jobs = (app_module.jobs.create_job, app_module.jobs.start)
+        uid = "a" * 32
+
+        def iso(ts):
+            return dt.datetime.fromtimestamp(ts, dt.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+        try:
+            # ----- Rising clips: a fresh small-channel video beats an old giant.
+            import time as _time
+            now = _time.time()
+            old = ve.rising_metrics({"view_count": 2_000_000, "published_at": iso(now - 3 * 365 * 86400)},
+                                    {"subscriber_count": 50_000}, now)
+            fresh = ve.rising_metrics({"view_count": 80_000, "published_at": iso(now - 2 * 86400)},
+                                      {"subscriber_count": 2_000}, now)
+            young = ve.rising_metrics({"view_count": 8_000, "published_at": iso(now - 3600)},
+                                      {"subscriber_count": 1_000}, now)
+            if not (fresh["rise_score"] > old["rise_score"] and young["rise_score"] > old["rise_score"]):
+                raise RuntimeError(f"old high-view videos still dominate: old={old['rise_score']} fresh={fresh['rise_score']} young={young['rise_score']}")
+            if fresh["age_label"] != "2 days ago" or fresh["views_per_sub"] != 40.0 or "views/hr" not in fresh["views_per_hour_label"]:
+                raise RuntimeError(f"rising labels are wrong: {fresh}")
+            hidden = ve.rising_metrics({"view_count": 5000, "published_at": iso(now - 3600)}, {"subscriber_count": None}, now)
+            if hidden["channel_subs_label"] != "subscribers hidden" or hidden["views_per_sub"] is not None:
+                raise RuntimeError("hidden subscriber counts were not handled")
+            # Channel lookup parses real channels.list shape and is used by the search.
+            calls = []
+
+            def fake_api(resource, params):
+                calls.append((resource, dict(params)))
+                if resource == "search":
+                    return {"items": [{"id": {"videoId": "rrrrrrrrrrr"}}, {"id": {"videoId": "sssssssssss"}}]}
+                if resource == "videos":
+                    def v(vid, views, days_ago, ch):
+                        return {"id": vid, "snippet": {"title": "Tiny Channel Breakout", "channelTitle": ch, "channelId": "UC" + ch * 8,
+                                                       "liveBroadcastContent": "none", "publishedAt": iso(now - days_ago * 86400),
+                                                       "thumbnails": {}},
+                                "statistics": {"viewCount": str(views)}, "contentDetails": {"duration": "PT5M"},
+                                "status": {"privacyStatus": "public", "embeddable": True, "license": "creativeCommon"}}
+                    return {"items": [v("rrrrrrrrrrr", 5_000_000, 1000, "old"), v("sssssssssss", 400_000, 2, "new")]}
+                if resource == "channels":
+                    return {"items": [{"id": "UC" + "new" * 8, "snippet": {"title": "New Channel"},
+                                       "statistics": {"subscriberCount": "900", "videoCount": "12", "viewCount": "90000"}}]}
+                raise AssertionError("unexpected resource " + resource)
+
+            saved_yd = (yd.auth_mode, yd._api_get)
+            yd.auth_mode, yd._api_get = (lambda: "api_key"), fake_api
+            yd.clear_cache()
+            try:
+                res = yd.search("tiny", 100_000, "any", "any", 10)
+                if res["sort"] != "rising" or res["items"][0]["video_id"] != "sssssssssss":
+                    raise RuntimeError(f"search did not rank the fresh small video first: {res.get('sort')} {[x['video_id'] for x in res['items']]}")
+                top = res["items"][0]
+                if top.get("rise_score") is None or len(top.get("hooks") or []) != 3:
+                    raise RuntimeError("search results are missing rising metrics or hooks")
+                if not any(c[0] == "channels" for c in calls) or ("UC" + "new" * 8) not in str(dict(calls)["channels"].get("id")):
+                    raise RuntimeError(f"channel sizes were not requested in one batch: {calls}")
+                if [c[0] for c in calls] != ["search", "videos", "channels"]:
+                    raise RuntimeError(f"unexpected discovery API call order: {[c[0] for c in calls]}")
+                by_views = yd.search("tiny", 100_000, "any", "any", 10, sort="views")
+                if by_views["items"][0]["video_id"] != "rrrrrrrrrrr":
+                    raise RuntimeError("sort=views did not rank by total views")
+                try:
+                    yd.search("tiny", 100_000, "any", "any", 10, sort="bogus")
+                    raise RuntimeError("an invalid sort was accepted")
+                except yd.DiscoverError:
+                    pass
+            finally:
+                yd.auth_mode, yd._api_get = saved_yd
+                yd.clear_cache()
+
+            # ----- Hook generator: three styles for the first two seconds.
+            hooks = ve.generate_hooks("Why This Camera Failed", "Retro Lab")
+            if [h["style"] for h in hooks] != ["question", "claim", "watch"] or any(h["seconds"] != 2 for h in hooks):
+                raise RuntimeError(f"hooks have the wrong shape: {hooks}")
+            if "Why This Camera Failed" not in hooks[0]["text"] or "?" not in hooks[0]["text"]:
+                raise RuntimeError(f"question hook is wrong: {hooks[0]}")
+            if "end" not in hooks[2]["text"].lower() or "Camera Failed" not in hooks[1]["text"]:
+                raise RuntimeError(f"watch/claim hook is wrong: {hooks[2]} / {hooks[1]}")
+            script = ve.suggested_script({"title": "Why This Camera Failed", "channel": "Retro Lab", "hooks": hooks})
+            if len(script["sections"]) != 5 or "rewrite" not in script["note"].lower() or hooks[2]["text"] not in script["full_text"]:
+                raise RuntimeError(f"suggested commentary script is incomplete: {script}")
+
+            # ----- Series builder: numbering advances and the format is validated.
+            saved = ve.save_series({"name": "Why this went wrong", "niche": "retro tech",
+                                    "format": "Why {topic} went wrong, part {part}", "next_part": 4})
+            sid = saved["series"]["id"]
+            attr = {"creator": "Retro Lab", "title": "Why This Camera Failed",
+                    "source_url": "https://www.youtube.com/watch?v=rrrrrrrrrrr", "license": "creativeCommon"}
+            ep4 = ve.build_episode(sid, {"topic": "the hoverboard recall", "video_id": "rrrrrrrrrrr", "attribution": attr})
+            if ep4["episode"]["part"] != 4 or ep4["episode"]["title"] != "Why the hoverboard recall went wrong, part 4":
+                raise RuntimeError(f"series episode numbering/title is wrong: {ep4['episode']}")
+            if ep4["series"]["next_part"] != 5:
+                raise RuntimeError("series next part did not advance")
+            for needle in ("Retro Lab", "Creative Commons Attribution", "Disclaimer", "Part 4 of Why this went wrong"):
+                if needle not in ep4["episode"]["description"]:
+                    raise RuntimeError(f"series description is missing {needle!r}: {ep4['episode']['description']}")
+            ep5 = ve.build_episode(sid, {"topic": "the hoverboard recall", "attribution": attr})
+            if ep5["episode"]["part"] != 5:
+                raise RuntimeError("second episode was not numbered part 5")
+            for bad in ({"name": "X", "format": "No part placeholder {topic}"},
+                        {"name": "X", "format": "Bad {unknown} {part}"}, {"name": "", "format": "{part}"}):
+                try:
+                    ve.save_series(bad)
+                    raise RuntimeError(f"invalid series was accepted: {bad}")
+                except ValueError:
+                    pass
+            if ve.list_series()["series"][0]["next_part"] != 6:
+                raise RuntimeError("series list did not persist")
+            client = app_module.app.test_client()
+            r = client.get("/api/series")
+            if r.status_code != 200 or not r.get_json().get("ok") or len(r.get_json()["series"]) != 1:
+                raise RuntimeError(f"/api/series returned the wrong result: {r.status_code} {r.get_json()}")
+            bad = client.post("/api/series", json={"name": "X", "format": "no part"})
+            if bad.status_code != 400 or bad.get_json().get("ok"):
+                raise RuntimeError("invalid series format was not rejected by the API")
+            ve.delete_series(sid)
+            if ve.list_series()["series"]:
+                raise RuntimeError("series was not deleted")
+
+            # ----- Originality meter: "just cropped and captioned" scores 0 and is blocked.
+            meta_cc = {"license": "creativeCommon", "source_video_id": "rrrrrrrrrrr"}
+            base = {"title": "Auto title", "default_title": "Auto title", "description": "auto desc",
+                    "auto_description": "auto desc", "camera": {"mode": "track"}, "extras": {}}
+            repost = ve.score_originality(uid, base, meta_cc)
+            if repost["score"] != 0 or repost["pass"] or not repost["required"]:
+                raise RuntimeError(f"a plain crop+cap was not blocked: {repost}")
+            own = ve.score_originality(uid, {**base, "camera": {"mode": "manual", "keyframes": [{}, {}]}}, meta_cc)
+            if own["score"] != 25 or own["pass"]:
+                raise RuntimeError(f"manual keyframes alone should give 25 edits points: {own['score']}")
+            # A saved commentary recording counts for voice without any client checkbox.
+            cdir = config.VIEWS_DIR / "commentary" / "rrrrrrrrrrr"
+            cdir.mkdir(parents=True, exist_ok=True)
+            (cdir / "voice_1700000000000.webm").write_bytes(b"fake recording")
+            (cdir / "meta.json").write_text('{"active": "voice_1700000000000.webm", "recordings": [{"filename": "voice_1700000000000.webm", "kind": "voice", "duration": 12}]}', encoding="utf-8")
+            first = ve.score_originality(uid, base, meta_cc)
+            if first["score"] != 25 or first["pass"] or not first["voice_recording"] or first["voice_recording"]["kind"] != "voice":
+                raise RuntimeError(f"commentary recording was not counted for voice: {first}")
+            mixed = ve.score_originality(uid, {**base, "extras": {"own_edits": True, "own_text": True}}, meta_cc)
+            if mixed["score"] != 60 or not mixed["pass"]:
+                raise RuntimeError(f"voice + edits + text should pass with 60: {mixed['score']}")
+            cmp_only = ve.score_originality(uid, {**base, "extras": {"own_edits": True, "comparison": True, "comparison_note": "short"}}, meta_cc)
+            if cmp_only["score"] != 50 or cmp_only["pillars"][3]["points"] != 0:
+                raise RuntimeError(f"a too-short comparison note earned points: {cmp_only['pillars'][3]}")
+            cmp_ok = ve.score_originality(uid, {**base, "extras": {"comparison": True, "comparison_note": "Compared with the 2024 model that fixed the battery."}}, meta_cc)
+            if cmp_ok["score"] != 50 or not cmp_ok["pass"]:
+                raise RuntimeError(f"voice + valid comparison should pass at 50: {cmp_ok['score']}")
+            own_upload = ve.score_originality(uid, base, {})
+            if own_upload["required"] or own_upload["score"] != 0:
+                raise RuntimeError("a non-CC upload should score 0 but not be required to pass")
+            # Validation happens server-side in the publish endpoint.
+            def write_recording(key, kind="voice", name="voice_1700000000001.webm"):
+                d = config.VIEWS_DIR / "commentary" / key
+                d.mkdir(parents=True, exist_ok=True)
+                (d / name).write_bytes(b"fake recording")
+                (d / "meta.json").write_text('{"active": "%s", "recordings": [{"filename": "%s", "kind": "%s", "duration": 12}]}' % (name, name, kind), encoding="utf-8")
+
+            out_dir = config.OUTPUT_DIR / uid
+            out_dir.mkdir(parents=True, exist_ok=True)
+            clip_name = "clip1_0-5_abcdef.mp4"
+            (out_dir / clip_name).write_bytes(b"fake mp4")
+            (config.UPLOAD_DIR / f"{uid}.json").write_text('{"license": "creativeCommon", "source_video_id": "rrrrrrrrrrr"}', encoding="utf-8")
+            youtube_auth.status = lambda existing=None: {"connected": True, "upload_allowed": True, "scopes": []}
+            created = []
+
+            def fake_create(upload_id, options, **kw):
+                created.append((upload_id, options, kw))
+                return {"id": "b" * 32}
+            app_module.jobs.create_job = fake_create
+            app_module.jobs.start = lambda *a, **k: None
+            publish = {"upload_id": uid, "filename": clip_name, "title": "Auto title", "description": "Retro Lab credit. Disclaimer.",
+                       "creator": "Retro Lab", "privacy": "private"}
+            r = client.post("/api/youtube/upload", json=publish)
+            if r.status_code != 400 or "originality" not in str(r.get_json().get("error", "")).lower() or created:
+                raise RuntimeError(f"a CC clip below 50 was not blocked by the publish endpoint: {r.status_code} {r.get_json()}")
+            r = client.post("/api/youtube/upload", json={**publish, "extras": {"own_edits": True, "own_text": True}})
+            if r.status_code != 200 or not r.get_json().get("ok") or len(created) != 1:
+                raise RuntimeError(f"a CC clip at 60 was not allowed: {r.status_code} {r.get_json()}")
+            # A recording keyed by the source video is found via the upload metadata.
+            write_recording("rrrrrrrrrrr")
+            r = client.post("/api/originality/score", json={**publish, "upload_id": uid, "default_title": "Auto title", "auto_description": "auto desc"})
+            d = r.get_json()
+            # voice (25) + a description rewritten away from the automatic one (10) = 35
+            if r.status_code != 200 or not d.get("ok") or d["score"] != 35 or not d["voice_recording"] or d["pillars"][0]["points"] != 25:
+                raise RuntimeError(f"/api/originality/score did not find the source-keyed recording: {r.status_code} {d}")
+            # Commentary validation and serving.
+            r = client.get("/media/commentary/rrrrrrrrrrr/voice_1700000000001.webm")
+            if r.status_code != 200 or r.data != b"fake recording":
+                raise RuntimeError("saved commentary recording is not served")
+            if client.get("/media/commentary/rrrrrrrrrrr/..%2Fmeta.json").status_code != 404:
+                raise RuntimeError("commentary media route allowed path traversal")
+            r = client.get("/api/commentary/rrrrrrrrrrr")
+            if r.status_code != 200 or r.get_json()["active"] != "voice_1700000000001.webm":
+                raise RuntimeError(f"/api/commentary state is wrong: {r.get_json()}")
+            r = client.post("/api/commentary/rrrrrrrrrrr/active", json={"filename": ""})
+            if r.status_code != 200 or r.get_json()["active"] != "":
+                raise RuntimeError("could not clear the active recording")
+            r = client.post("/api/commentary/rrrrrrrrrrr/active", json={"filename": "../../meta.json"})
+            if r.status_code != 400:
+                raise RuntimeError("an invalid active recording name was accepted")
+            try:
+                commentary.save_recording("bad key!", "voice", type("F", (), {"filename": "x.webm", "mimetype": "audio/webm", "save": lambda self, p: None})())
+                raise RuntimeError("an invalid commentary key was accepted")
+            except commentary.CommentaryError:
+                pass
+            # A non-JSON write to a state-changing endpoint is still rejected (CSRF guard).
+            r = client.post("/api/commentary/rrrrrrrrrrr/active", data="filename=x", content_type="application/x-www-form-urlencoded")
+            if r.status_code != 415:
+                raise RuntimeError(f"commentary active endpoint accepted a non-JSON write: {r.status_code}")
+
+            # ----- Monetisation tracker: goals, days left, formats (with an honest fallback without analytics).
+            ve._today = lambda: dt.date(2026, 1, 1)
+            info = ve._goal_date_info("2026-01-11")
+            if info["days_left"] != 10 or "10 days left" not in info["days_note"]:
+                raise RuntimeError(f"days-left math is wrong: {info}")
+            if ve._goal_date_info("2025-12-01")["days_left"] != 0 or "passed" not in ve._goal_date_info("2025-12-01")["days_note"]:
+                raise RuntimeError("a past goal date should show 0 days left and say it passed")
+            if ve._goal_date_info("not-a-date")["days_left"] is not None:
+                raise RuntimeError("an invalid goal date produced days left")
+            if ve._video_format(45) != "Shorts" or ve._video_format(61) != "Long-form" or ve._parse_duration("PT1M2S") != 62:
+                raise RuntimeError("format/duration helpers are wrong")
+
+            def api_get(resource, params):
+                if resource == "channels":
+                    return {"items": [{"id": "UCmine", "snippet": {"title": "My Channel"},
+                                       "statistics": {"subscriberCount": "250", "viewCount": "90000", "videoCount": "3"},
+                                       "contentDetails": {"relatedPlaylists": {"uploads": "UUuploads123"}}}]}
+                if resource == "playlistItems":
+                    return {"items": [{"contentDetails": {"videoId": v}} for v in ("shortvid001", "longvid0001", "oldvid00001")]}
+                if resource == "videos":
+                    return {"items": [
+                        {"id": "shortvid001", "snippet": {"title": "Short", "publishedAt": "2025-12-20T00:00:00Z"},
+                         "statistics": {"viewCount": "30000"}, "contentDetails": {"duration": "PT45S"}},
+                        {"id": "longvid0001", "snippet": {"title": "Long", "publishedAt": "2025-12-10T00:00:00Z"},
+                         "statistics": {"viewCount": "12000"}, "contentDetails": {"duration": "PT15M"}},
+                        {"id": "oldvid00001", "snippet": {"title": "Old short", "publishedAt": "2024-01-01T00:00:00Z"},
+                         "statistics": {"viewCount": "999999"}, "contentDetails": {"duration": "PT30S"}},
+                    ]}
+                raise AssertionError("unexpected resource " + resource)
+
+            youtube_auth.api_get = api_get
+            youtube_auth.analytics_get = lambda params: (_ for _ in ()).throw(youtube_auth.YouTubeError("no analytics scope"))
+            youtube_auth.status = lambda existing=None: {"connected": True, "upload_allowed": True, "scopes": ["https://www.googleapis.com/auth/youtube.readonly"]}
+            ve.clear_monetisation_cache()
+            ve._MON_CACHE.clear()
+            mon = ve.monetisation(force=True)
+            subs_goal = next(g for g in mon["goals"] if g["key"] == "subscribers")
+            shorts_goal = next(g for g in mon["goals"] if g["key"] == "shorts_views")
+            watch_goal = next(g for g in mon["goals"] if g["key"] == "watch_hours")
+            if subs_goal["current"] != 250 or subs_goal["needed"] != 750 or subs_goal["met"]:
+                raise RuntimeError(f"subscriber goal is wrong: {subs_goal}")
+            if shorts_goal["estimate"] is not True or shorts_goal["current"] != 30000 or shorts_goal["needed"] != 9_970_000:
+                raise RuntimeError(f"Shorts estimate is wrong without analytics: {shorts_goal}")
+            if watch_goal["available"] or mon["analytics"] or mon["formats_metric"] != "views" or mon["eligible"] is not False:
+                raise RuntimeError(f"no-analytics fallback is not honest: {mon}")
+            fmts = {f["format"]: f for f in mon["formats"]}
+            if fmts["Shorts"]["views"] != 30000 or fmts["Long-form"]["views"] != 12000 or mon["formats"][0]["format"] != "Shorts":
+                raise RuntimeError(f"format fallback is wrong (old uploads must be excluded): {mon['formats']}")
+            if "analytics" not in mon["formats_note"].lower():
+                raise RuntimeError("fallback formats are not labelled")
+            # Now with analytics: subscribers per format, exact watch hours, eligibility.
+            ve._MON_CACHE.clear()
+
+            def analytics_get(params):
+                if "subscribersGained" in params.get("metrics", "") and params.get("dimensions") == "video":
+                    if params.get("startDate") == "2026-01-01":
+                        return {"columnHeaders": [{"name": "video"}, {"name": "views"}, {"name": "estimatedMinutesWatched"}, {"name": "subscribersGained"}], "rows": []}
+                    if (dt.date.fromisoformat(params["endDate"]) - dt.date.fromisoformat(params["startDate"])).days == 90:
+                        return {"columnHeaders": [{"name": "video"}, {"name": "views"}, {"name": "estimatedMinutesWatched"}, {"name": "subscribersGained"}],
+                                "rows": [["shortvid001", 20000, 100, 40], ["oldvid00001", 5000, 20, 0]]}
+                    return {"columnHeaders": [{"name": "video"}, {"name": "views"}, {"name": "estimatedMinutesWatched"}, {"name": "subscribersGained"}],
+                            "rows": [["shortvid001", 25000, 300, 40], ["longvid0001", 8000, 12000, 60]]}
+                raise AssertionError("unexpected analytics request " + str(params))
+
+            youtube_auth.analytics_get = analytics_get
+            youtube_auth.status = lambda existing=None: {"connected": True, "upload_allowed": True,
+                "scopes": ["https://www.googleapis.com/auth/youtube.readonly", "https://www.googleapis.com/auth/yt-analytics.readonly"]}
+            ve._MON_CACHE.clear()
+            mon = ve.monetisation(force=True)
+            watch_goal = next(g for g in mon["goals"] if g["key"] == "watch_hours")
+            shorts_goal = next(g for g in mon["goals"] if g["key"] == "shorts_views")
+            if not mon["analytics"] or abs(watch_goal["current"] - 205.0) > 0.01 or watch_goal["met"]:
+                raise RuntimeError(f"watch hours from analytics are wrong: {watch_goal}")
+            if shorts_goal["estimate"] is not False or shorts_goal["current"] != 25000:
+                raise RuntimeError(f"Shorts views from the 90-day analytics report are wrong: {shorts_goal}")
+            if mon["formats_metric"] != "subscribers" or mon["formats"][0]["format"] != "Long-form" or mon["formats"][0]["subscribers_gained"] != 60:
+                raise RuntimeError(f"subscribers by format is wrong: {mon['formats']}")
+            if mon["eligible"] is not False or "subscribers" not in mon["missing"]:
+                raise RuntimeError(f"eligibility should still be false at 250 subscribers: {mon['eligible']} {mon['missing']}")
+            # Goal date round-trip through the API.
+            r = client.post("/api/monetisation/goal", json={"goal_date": "2026-01-11"})
+            if r.status_code != 200 or not r.get_json().get("ok") or r.get_json().get("days_left") != 10:
+                raise RuntimeError(f"goal date endpoint is wrong: {r.status_code} {r.get_json()}")
+            r = client.post("/api/monetisation/goal", json={"goal_date": "tomorrow"})
+            if r.status_code != 400:
+                raise RuntimeError("an invalid goal date was accepted by the API")
+            return "rising rank, hooks, script, series numbering, originality gate, commentary storage, tracker math OK"
+        finally:
+            config.VIEWS_DIR, config.UPLOAD_DIR, config.OUTPUT_DIR, config.WORK_DIR = saved_dirs
+            ve._today, youtube_auth.status, youtube_auth.api_get, youtube_auth.analytics_get = saved_mon
+            app_module.jobs.create_job, app_module.jobs.start = saved_jobs
+            ve._MON_CACHE.clear()
+            commentary.cleanup_old(0)
+    check("Views Engine: rising rank, hooks, series, originality, commentary, monetisation", views_tools)
 
     if "--speech" in sys.argv:
         def speech():

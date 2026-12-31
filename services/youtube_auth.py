@@ -34,6 +34,8 @@ TOKEN_URL = "https://oauth2.googleapis.com/token"
 API_BASE = "https://www.googleapis.com/youtube/v3"
 UPLOAD_URL = "https://www.googleapis.com/upload/youtube/v3/videos"
 
+ANALYTICS_BASE = "https://youtubeanalytics.googleapis.com/v2/reports"
+ANALYTICS_SCOPE = "https://www.googleapis.com/auth/yt-analytics.readonly"
 _PENDING = {}
 _PENDING_LOCK = threading.Lock()
 _TOKEN_LOCK = threading.RLock()
@@ -260,6 +262,16 @@ def api_get(resource: str, params: dict = None) -> dict:
         raise
     query = urllib.parse.urlencode(params or {})
     url = API_BASE + "/" + resource.lstrip("/") + ("?" + query if query else "")
+    return _api_request(url, token)
+
+
+def analytics_get(params: dict) -> dict:
+    """Read a YouTube Analytics report for the connected channel (monetisation tracker)."""
+    token = _load_token()
+    if token is None:
+        raise YouTubeError("Connect your YouTube channel in Settings first.")
+    token = _refresh(token)
+    url = ANALYTICS_BASE + "?" + urllib.parse.urlencode(params or {})
     return _api_request(url, token)
 
 

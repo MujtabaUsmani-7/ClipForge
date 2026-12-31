@@ -23,6 +23,11 @@
     edited: { creator: false, title: false, url: false },   // true once the user types in that box
     ai: null, youtube: null, publishing: null, publishBusy: false,
     discover: { items: [], busy: false, ready: false }, category: "clips",
+    // Views Engine: studio selection, recordings, series, monetisation, originality meter
+    views: { loaded: false, mon: null, monBusy: false, series: [], presets: [],
+             studio: null, recordings: [], rec: null, recKind: "", recTimer: null,
+             recStarted: 0, script: null, seriesEpisode: null },
+    orig: null, origSeq: 0, origTimer: null, publishDraft: null,
   };
 
   /* ---------- helpers ---------- */
@@ -324,6 +329,7 @@
     });
     // The fixed clip-summary bar only belongs to the "Make Your Clips" category.
     document.body.classList.toggle("category-cc", cat === "cc");
+    if (cat === "cc") loadViewsEngine();     // loads the monetisation tracker + series once
     if (opts.scroll !== false) window.scrollTo({ top: 0, behavior: "smooth" });
     if (opts.focus) {
       const active = document.querySelector(".category-tab.active");
@@ -405,7 +411,7 @@
     $("discover-settings").hidden = state.discover.ready;
     const go = $("discover-go");
     go.disabled = !state.discover.ready || state.discover.busy;
-    if (!state.discover.busy) go.textContent = "Find CC videos";
+    if (!state.discover.busy) go.textContent = "Find rising CC videos";
   }
   async function copyText(text) {
     try { await navigator.clipboard.writeText(text); return true; }
@@ -454,6 +460,11 @@
     }
     link.append(el("span", "discover-badge discover-views", item.view_label || ""));
     link.append(el("span", "discover-badge discover-duration", fmtTime(item.duration_seconds || 0)));
+    if (typeof item.rise_score === "number") {
+      const rise = el("span", "discover-badge discover-rise", "▲ Rising " + item.rise_score.toFixed(2));
+      rise.title = "Rising score: views per hour, views relative to channel size, and freshness";
+      link.append(rise);
+    }
     card.append(link);
 
     const body = el("div", "discover-body");
@@ -464,12 +475,39 @@
     const metaParts = [item.channel || "Unknown creator", item.view_label || ""];
     const published = discoverPublished(item.published_at);
     if (published) metaParts.push("Published " + published);
+    if (item.age_label) metaParts.push(item.age_label);
     body.append(el("p", "muted small discover-meta", metaParts.filter(Boolean).join(" · ")));
+
+    // Rising metrics: views/hour, views compared with the channel's subscriber count.
+    const metricParts = [];
+    if (item.views_per_hour_label) metricParts.push(item.views_per_hour_label);
+    if (item.views_per_sub_label) metricParts.push(item.views_per_sub_label);
+    if (item.channel_subs_label) metricParts.push(item.channel_subs_label);
+    if (metricParts.length) body.append(el("p", "discover-metrics", metricParts.join(" · ")));
 
     const chips = el("div", "discover-chips");
     chips.append(el("span", "chip cc", "Creative Commons · YouTube verified"));
     if (item.has_captions) chips.append(el("span", "chip", "Has captions"));
+    if (typeof item.rise_score === "number") chips.append(el("span", "chip", item.rise_label || ("Rising score " + item.rise_score)));
     body.append(chips);
+
+    // Hook generator: three opening lines for the first two seconds.
+    const hooks = Array.isArray(item.hooks) ? item.hooks : [];
+    if (hooks.length) {
+      const hookBox = el("div", "discover-hooks");
+      hookBox.append(el("span", "discover-hooks-label", "Hooks for the first 2 seconds"));
+      const list = el("div", "hook-list");
+      hooks.forEach(h => {
+        const row = el("div", "hook");
+        const txt = el("div", "hook-text");
+        txt.append(el("span", "hook-style", (h.label || h.style || "Hook") + " · " + (h.seconds || 2) + "s"));
+        txt.append(el("p", "hook-line", h.text || ""));
+        row.append(txt, copyButton("Copy", h.text || ""));
+        list.append(row);
+      });
+      hookBox.append(list);
+      body.append(hookBox);
+    }
 
     // Suggested text is generated fresh by the server for every result. It always
     // keeps the creator credit, licence note and disclaimer, and never auto-posts.
@@ -496,9 +534,17 @@
     const use = el("button", "btn small primary", "Use as source");
     use.title = "Fill in this video as the source. You still review the credit and tick permission before anything is downloaded.";
     use.addEventListener("click", () => useDiscoverSource(item));
+    const studio = el("button", "btn small", "Commentary studio");
+    studio.title = "Open this video in the Commentary studio: see the script and record your voiceover or facecam.";
+    studio.addEventListener("click", () => {
+      selectStudio({ key: item.video_id, title: item.title, channel: item.channel, url: item.url,
+                     license: item.license === "creativeCommon" ? "creativeCommon" : "", hooks: hooks });
+      const panel = $("studio-panel");
+      if (panel) panel.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
     const open = el("a", "btn small", "Check licence on YouTube ↗");
     open.href = item.url; open.target = "_blank"; open.rel = "noopener";
-    actions.append(use, open);
+    actions.append(use, studio, open);
     body.append(actions);
     card.append(body);
     return card;
@@ -520,9 +566,11 @@
     go.disabled = true; go.textContent = "Searching…";
     discoverMsg("Searching YouTube for Creative Commons videos…");
     try {
+      const sort = ($("discover-sort") && $("discover-sort").value) || "rising";
       const params = new URLSearchParams({
         q: $("discover-query").value.trim(), min_views: $("discover-min-views").value,
-        window: $("discover-window").value, duration: $("discover-duration").value, max_results: "18" });
+        window: $("discover-window").value, duration: $("discover-duration").value,
+        sort: sort, max_results: "18" });
       const res = await fetch("/api/discover?" + params.toString());
       let data = {};
       try { data = await res.json(); } catch (e) { throw new Error("The server sent an unexpected answer."); }
@@ -533,8 +581,11 @@
       state.discover.items = data.items || [];
       renderDiscoverResults(data);
       const n = state.discover.items.length;
-      discoverMsg(n ? `Found ${n} Creative Commons video${n === 1 ? "" : "s"} with ${data.min_views_label || "the chosen views"}. Each card includes an updated caption and description; pick “Use as source” to clip one.`
-        : "No Creative Commons videos matched those filters. Try a different topic, a wider time window or a lower minimum view count.", !n);
+      const how = data.sort === "views" ? "ranked by total views" : "ranked by rising score (views/hour, channel size and freshness)";
+      const note = data.channel_note ? " " + data.channel_note : "";
+      discoverMsg(n ? `Found ${n} Creative Commons video${n === 1 ? "" : "s"} with ${data.min_views_label || "the chosen views"}, ${how}. Each card includes hooks, an updated caption and description; open Commentary studio on one to record your take.${note}`
+        : "No Creative Commons videos matched those filters. Try a different topic, a wider time window or a lower minimum view count." +
+          (data.channel_note ? " " + data.channel_note : ""), !n);
     } catch (err) {
       discoverMsg(err.message, true);
     } finally {
@@ -588,6 +639,562 @@
       : "Review the credit details, tick the permission box, choose a format below, then press “Download and create clips”. After rendering, use “Publish to YouTube” on the clip.");
   }
 
+  /* ---------- Views Engine: commentary studio, hooks, series, monetisation, originality ---------- */
+  function viewsMsg(id, text, isError) {
+    const m = $(id); if (!m) return;
+    m.className = "msg" + (isError ? " error" : "");
+    showError(m, text);
+  }
+  function compactNum(n) {
+    const v = Number(n);
+    if (!isFinite(v)) return "0";
+    const a = Math.abs(v);
+    if (a >= 1e9) return (v / 1e9).toFixed(1).replace(/\.0$/, "") + "B";
+    if (a >= 1e6) return (v / 1e6).toFixed(1).replace(/\.0$/, "") + "M";
+    if (a >= 1e3) return (v / 1e3).toFixed(1).replace(/\.0$/, "") + "K";
+    return String(Math.round(v));
+  }
+  function recDuration(sec) {
+    const s = Math.max(0, Math.round(Number(sec) || 0));
+    return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+  }
+  function hookRows(hooks, list) {
+    (hooks || []).forEach(h => {
+      const row = el("div", "hook");
+      const txt = el("div", "hook-text");
+      txt.append(el("span", "hook-style", (h.label || h.style || "Hook") + " · " + (h.seconds || 2) + "s"));
+      txt.append(el("p", "hook-line", h.text || ""));
+      row.append(txt, copyButton("Copy", h.text || ""));
+      list.append(row);
+    });
+  }
+
+  // Called when the Views Engine category is opened: loads the tracker and series once.
+  function loadViewsEngine() {
+    if (!state.views.mon) loadMonetisation(false);
+    loadSeries();
+  }
+
+  // ----- Monetisation tracker
+  async function loadMonetisation(force) {
+    const v = state.views;
+    if (v.monBusy) return;
+    v.monBusy = true;
+    viewsMsg("mon-msg", "");
+    const st = $("mon-status");
+    if (st && !v.mon) st.textContent = "Loading your channel goals…";
+    try {
+      const d = await (await fetch("/api/monetisation" + (force ? "?force=1" : ""))).json();
+      if (!d.ok) throw new Error(d.error || "Could not load the monetisation tracker.");
+      v.mon = d;
+      renderMonetisation(d);
+    } catch (err) {
+      if (st) st.textContent = "Could not load the monetisation tracker right now.";
+      viewsMsg("mon-msg", err.message, true);
+    } finally { v.monBusy = false; }
+  }
+  function renderMonetisation(d) {
+    const body = $("mon-body"), st = $("mon-status");
+    if (!d || !d.ready) {
+      if (st) st.textContent = (d && d.message) || "Connect YouTube to see subscribers, views still needed and days left.";
+      body.hidden = true;
+      return;
+    }
+    st.textContent = `Channel: ${d.channel.title} · ${d.source}`;
+    body.hidden = false;
+    const goals = $("mon-goals"); goals.replaceChildren();
+    (d.goals || []).forEach(g => {
+      const card = el("div", "mon-goal" + (g.met ? " met" : ""));
+      const top = el("div", "mon-goal-top");
+      top.append(el("span", "", g.label));
+      let cur = "Unavailable";
+      if (g.available && g.current != null) {
+        const show = (x) => g.key === "watch_hours" ? Number(x).toLocaleString(undefined, { maximumFractionDigits: 1 }) : compactNum(x);
+        cur = `${show(g.current)} / ${show(g.target)}`;
+      }
+      top.append(el("strong", "", cur));
+      card.append(top);
+      const bar = el("div", "progress"); const fill = el("div");
+      const pct = g.available && g.target ? Math.max(0, Math.min(100, (Number(g.current) / Number(g.target)) * 100)) : 0;
+      fill.style.width = pct.toFixed(1) + "%"; bar.append(fill); card.append(bar);
+      let note = "";
+      if (!g.available) note = g.note || "This number is not available yet.";
+      else if (g.met) note = "Goal met ✓" + (g.note ? " · " + g.note : "");
+      else {
+        const need = g.key === "watch_hours" ? Number(g.needed).toLocaleString(undefined, { maximumFractionDigits: 1 }) : compactNum(g.needed);
+        note = `${need} to go` + (g.note ? " · " + g.note : "");
+      }
+      card.append(el("p", "mon-goal-note", note));
+      goals.append(card);
+    });
+    const elig = $("mon-eligibility");
+    elig.textContent = d.eligibility_note || "";
+    const dateInput = $("mon-goal-date");
+    if (document.activeElement !== dateInput) dateInput.value = d.goal_date || "";
+    $("mon-days").textContent = d.goal_date ? (d.days_note || "") : "Pick a goal date to see days left.";
+    $("mon-formats-title").textContent = d.formats_title || "Which formats bring in the most subscribers";
+    $("mon-formats-note").textContent = d.formats_note || "";
+    const fmtBox = $("mon-formats"); fmtBox.replaceChildren();
+    (d.formats || []).forEach(f => {
+      const row = el("div", "mon-format");
+      const left = el("div");
+      left.append(el("div", "", f.format));
+      const bar = el("div", "mon-format-bar");
+      bar.style.width = Math.max(2, Math.min(100, Number(f.share) || 0)) + "%";
+      left.append(bar);
+      row.append(left);
+      const val = d.formats_metric === "subscribers"
+        ? `${compactNum(f.subscribers_gained)} subs · ${f.share}%`
+        : `${compactNum(f.views)} views · ${f.share}%`;
+      row.append(el("span", "mon-format-val", val));
+      fmtBox.append(row);
+    });
+    if (!(d.formats || []).length) fmtBox.append(el("p", "muted small", "No uploads in the last year were found for this channel."));
+  }
+  async function saveMonetisationGoal() {
+    const goal_date = $("mon-goal-date").value;
+    viewsMsg("mon-msg", "");
+    try {
+      const res = await fetch("/api/monetisation/goal", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ goal_date }) });
+      const d = await res.json();
+      if (!d.ok) throw new Error(d.error || "Could not save the goal date.");
+      if (d.monetisation) { state.views.mon = d.monetisation; renderMonetisation(d.monetisation); }
+      viewsMsg("mon-msg", d.goal_date ? "Goal date saved." : "Goal date cleared.", false);
+    } catch (err) { viewsMsg("mon-msg", err.message, true); }
+  }
+
+  // ----- Series builder
+  async function loadSeries(force) {
+    const v = state.views;
+    if (v.seriesLoaded && !force) return;
+    try {
+      const d = await (await fetch("/api/series")).json();
+      if (!d.ok) throw new Error(d.error || "Could not load your series.");
+      v.series = d.series || []; v.presets = d.presets || []; v.seriesLoaded = true;
+      renderSeries();
+    } catch (err) { viewsMsg("series-msg", err.message, true); }
+  }
+  function currentSeries() {
+    const sid = $("series-select").value;
+    return (state.views.series || []).find(s => s.id === sid) || null;
+  }
+  function fillSeriesForm(series) {
+    $("series-name").value = series ? series.name || "" : "";
+    $("series-niche").value = series ? series.niche || "" : "";
+    $("series-format").value = series ? series.format || "" : (state.views.presets[0] || "{series} — {topic} (Part {part})");
+    $("series-next").value = series ? series.next_part || 1 : 1;
+    $("series-delete").hidden = !series;
+  }
+  function renderSeries(preferredId) {
+    const v = state.views, sel = $("series-select");
+    const keep = preferredId !== undefined ? preferredId : sel.value;
+    sel.replaceChildren();
+    const fresh = document.createElement("option"); fresh.value = ""; fresh.textContent = "＋ New series…"; sel.append(fresh);
+    (v.series || []).forEach(s => {
+      const o = document.createElement("option"); o.value = s.id;
+      o.textContent = `${s.name} · next part ${s.next_part}${s.niche ? " · " + s.niche : ""}`;
+      sel.append(o);
+    });
+    const exists = (v.series || []).some(s => s.id === keep);
+    sel.value = exists ? keep : "";
+    const dl = $("series-presets"); dl.replaceChildren();
+    (v.presets || []).forEach(p => { const o = document.createElement("option"); o.value = p; dl.append(o); });
+    fillSeriesForm(currentSeries());
+  }
+  async function saveSeries() {
+    viewsMsg("series-msg", "");
+    const body = { id: $("series-select").value || "", name: $("series-name").value.trim(), niche: $("series-niche").value.trim(),
+                   format: $("series-format").value.trim(), next_part: $("series-next").value };
+    try {
+      const res = await fetch("/api/series", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      const d = await res.json();
+      if (!d.ok) throw new Error(d.error || "Could not save the series.");
+      state.views.series = d.list || []; state.views.presets = d.presets || state.views.presets;
+      renderSeries(d.series.id);
+      viewsMsg("series-msg", `Saved “${d.series.name}”. Next episode will be part ${d.series.next_part}.`, false);
+    } catch (err) { viewsMsg("series-msg", err.message, true); }
+  }
+  async function buildSeriesEpisode() {
+    viewsMsg("series-msg", "");
+    const series = currentSeries();
+    if (!series) { viewsMsg("series-msg", "Save the series first, then build the next episode.", true); return; }
+    const topic = $("series-topic").value.trim();
+    if (!topic) { viewsMsg("series-msg", "Enter this episode’s topic (for example the subject of the clip).", true); $("series-topic").focus(); return; }
+    const st = state.views.studio || {};
+    const attr = attribution();
+    const isYtId = /^[A-Za-z0-9_-]{11}$/.test(st.key || "");
+    const creator = isYtId ? (st.channel || attr.creator || "") : (attr.creator || "");
+    const body = { topic, video_id: isYtId ? st.key : "",
+      attribution: { creator, title: isYtId ? (st.title || topic) : (attr.title || topic),
+                     source_url: isYtId ? (st.url || attr.source_url || "") : (attr.source_url || ""),
+                     license: isYtId ? (st.license || "") : (attr.license || "") } };
+    try {
+      const res = await fetch("/api/series/" + encodeURIComponent(series.id) + "/episode", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      const d = await res.json();
+      if (!d.ok) throw new Error(d.error || "Could not build the episode.");
+      state.views.series = d.list || state.views.series;
+      state.views.seriesEpisode = d.episode;
+      renderSeries(series.id);
+      renderSeriesEpisode(d.episode, d.series);
+      viewsMsg("series-msg", `Built part ${d.episode.part}. Next part number is now ${d.series.next_part}.`, false);
+    } catch (err) { viewsMsg("series-msg", err.message, true); }
+  }
+  function renderSeriesEpisode(ep, series) {
+    const box = $("series-out"); box.replaceChildren(); box.hidden = false;
+    const card = el("div", "series-ep");
+    const head = el("div", "desc-head");
+    head.append(el("span", "discover-copy-label", `Part ${ep.part} · ${ep.series_name}`), copyButton("Copy title", ep.title));
+    card.append(head, el("p", "series-ep-title", ep.title));
+    const descHead = el("div", "desc-head");
+    descHead.append(el("span", "discover-copy-label", "Pre-filled description (credit + disclaimer kept)"), copyButton("Copy description", ep.description));
+    card.append(descHead, el("pre", "discover-text", ep.description));
+    const actions = el("div", "views-actions");
+    const use = el("button", "btn small primary", "Use in Publish window");
+    use.addEventListener("click", () => {
+      state.publishDraft = { video_id: ep.video_id || (state.views.studio && state.views.studio.key) || "",
+        title: ep.title, description: ep.description, series_id: series.id, series_name: series.name };
+      viewsMsg("series-msg", "Saved for the Publish window. Open a rendered clip’s “Publish to YouTube” to use this title, description and series framing.", false);
+    });
+    actions.append(use, copyButton("Copy caption", ep.caption || ""));
+    card.append(actions);
+    box.append(card);
+  }
+  async function deleteSeries() {
+    const series = currentSeries();
+    if (!series) return;
+    try {
+      const res = await fetch("/api/series/" + encodeURIComponent(series.id) + "/delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      const d = await res.json();
+      if (!d.ok) throw new Error(d.error || "Could not delete the series.");
+      state.views.series = d.list || [];
+      renderSeries(""); $("series-out").hidden = true; $("series-out").replaceChildren();
+      viewsMsg("series-msg", `Deleted “${series.name}”.`, false);
+    } catch (err) { viewsMsg("series-msg", err.message, true); }
+  }
+
+  // ----- Commentary studio
+  function studioHooks() {
+    const st = state.views.studio;
+    const box = $("studio-hooks");
+    if (!st || !st.hooks || !st.hooks.length) { box.hidden = true; box.replaceChildren(); return; }
+    box.replaceChildren();
+    box.append(el("span", "discover-hooks-label", "Hooks for the first 2 seconds — say or show one before anything else"));
+    const list = el("div", "hook-list"); hookRows(st.hooks, list); box.append(list); box.hidden = false;
+  }
+  function renderStudioScript() {
+    const st = state.views.studio, script = state.views.script, wrap = $("studio-script-wrap"), ol = $("studio-script");
+    if (!st || !script || !Array.isArray(script.sections)) { wrap.hidden = true; return; }
+    ol.replaceChildren();
+    script.sections.forEach(s => {
+      const li = document.createElement("li");
+      li.append(el("strong", "", s.label || ""));
+      li.append(document.createTextNode(s.text || ""));
+      if (s.tip) li.append(el("span", "muted", s.tip));
+      ol.append(li);
+    });
+    wrap.hidden = false;
+  }
+  function renderStudioHeader() {
+    const st = state.views.studio;
+    const title = $("studio-current-title"), meta = $("studio-meta");
+    if (!st) {
+      title.textContent = "No video selected";
+      meta.textContent = "Pick “Commentary studio” on a result above, or press “Use current source”.";
+    } else {
+      title.textContent = st.title || "Untitled video";
+      meta.textContent = [st.channel ? "by " + st.channel : "", st.license === "creativeCommon" ? "Creative Commons source" : ""].filter(Boolean).join(" · ");
+    }
+    $("studio-hooks").hidden = !st;
+    $("studio-script-wrap").hidden = true;
+    $("studio-record").hidden = !st;
+    if (!st) { $("studio-recordings").replaceChildren(); return; }
+  }
+  function renderStudioRecordings() {
+    const box = $("studio-recordings");
+    box.replaceChildren();
+    const st = state.views.studio;
+    const recs = state.views.recordings || [];
+    if (!st) return;
+    if (!recs.length) {
+      box.append(el("p", "muted small", "No recordings for this video yet. A voiceover or facecam take here is what makes the clip yours."));
+      return;
+    }
+    recs.forEach(rec => {
+      const row = el("div", "studio-rec" + (rec.active ? " active" : ""));
+      const head = el("div", "studio-rec-head");
+      const name = el("div");
+      name.append(el("strong", "", rec.kind === "face" ? "Facecam reaction" : "Voiceover"));
+      const when = new Date((rec.created_at || 0) * 1000);
+      const whenText = isNaN(when.getTime()) ? "" : when.toLocaleString();
+      name.append(el("span", "muted small", ` · ${recDuration(rec.duration)}` + (whenText ? " · " + whenText : "")));
+      head.append(name);
+      if (rec.active) head.append(el("span", "chip cc", "Active — used in renders"));
+      row.append(head);
+      const url = typeof rec.url === "string" && rec.url.startsWith("/media/commentary/") ? rec.url : "";
+      if (url) {
+        if (rec.kind === "face") {
+          const v = document.createElement("video"); v.controls = true; v.preload = "metadata"; v.src = url; row.append(v);
+        } else {
+          const a = document.createElement("audio"); a.controls = true; a.preload = "metadata"; a.src = url; row.append(a);
+        }
+      }
+      const actions = el("div", "studio-rec-actions");
+      if (!rec.active && url) {
+        const use = el("button", "btn small primary", "Use in clips"); use.type = "button";
+        use.addEventListener("click", () => setActiveRecording(rec.filename));
+        actions.append(use);
+      }
+      const del = el("button", "btn small danger", "Delete"); del.type = "button";
+      del.addEventListener("click", () => deleteRecording(rec.filename));
+      actions.append(del);
+      row.append(actions);
+      box.append(row);
+    });
+  }
+  async function loadStudio() {
+    const st = state.views.studio; if (!st) return;
+    viewsMsg("studio-msg", "");
+    renderStudioHeader();
+    const p = new URLSearchParams({ title: st.title || "", channel: st.channel || "", key: st.key });
+    if (st.hooks && st.hooks.length === 3) p.set("hooks", JSON.stringify(st.hooks));
+    try {
+      const d = await (await fetch("/api/views/script?" + p.toString())).json();
+      if (d.ok && state.views.studio && state.views.studio.key === st.key) {
+        state.views.script = d;
+        if (!st.hooks && d.hooks) st.hooks = d.hooks;
+        renderStudioHooks(); renderStudioScript(); renderStudioHeader();
+      }
+    } catch (e) { /* the studio still records without the suggested script */ }
+    try {
+      const d = await (await fetch("/api/commentary/" + encodeURIComponent(st.key))).json();
+      if (d.ok && state.views.studio && state.views.studio.key === st.key) state.views.recordings = d.recordings || [];
+      else if (!d.ok) viewsMsg("studio-msg", d.error || "Could not load recordings for this video.", true);
+    } catch (e) { /* recordings list unavailable right now */ }
+    renderStudioRecordings();
+  }
+  function renderStudioHooks() {
+    const st = state.views.studio;
+    if (!st || !st.hooks || !st.hooks.length) return;
+    const box = $("studio-hooks"); box.replaceChildren();
+    box.append(el("span", "discover-hooks-label", "Hooks for the first 2 seconds — say or show one before anything else"));
+    const list = el("div", "hook-list"); hookRows(st.hooks, list); box.append(list); box.hidden = false;
+  }
+  function selectStudio(item) {
+    if (state.views.rec) { viewsMsg("studio-msg", "Stop the current recording before switching videos.", true); return; }
+    state.views.studio = { key: item.key, title: item.title || "Untitled video", channel: item.channel || "",
+      url: item.url || "", license: item.license === "creativeCommon" ? "creativeCommon" : "",
+      hooks: Array.isArray(item.hooks) && item.hooks.length === 3 ? item.hooks : null };
+    state.views.recordings = []; state.views.script = null;
+    renderStudioHeader(); renderStudioHooks(); renderStudioRecordings();
+    loadStudio();
+  }
+  function studioUseCurrent() {
+    // Prefer the selected YouTube / CC source; otherwise the uploaded file itself.
+    const yt = state.youtubeLink || {};
+    if (yt.video_id) {
+      const attr = attribution();
+      const item = state.discover.items.find(x => x.video_id === yt.video_id);
+      selectStudio({ key: yt.video_id, title: attr.title || yt.title || "Untitled video",
+        channel: attr.creator || yt.channel || "", url: "https://www.youtube.com/watch?v=" + yt.video_id,
+        license: yt.license === "creativeCommon" || attr.license === "creativeCommon" ? "creativeCommon" : "",
+        hooks: item && item.hooks ? item.hooks : null });
+    } else if (state.upload && state.upload.upload_id) {
+      const attr = attribution();
+      selectStudio({ key: state.upload.upload_id, title: attr.title || state.upload.original_name || "Untitled video",
+        channel: attr.creator || "", url: attr.source_url || "", license: attr.license === "creativeCommon" ? "creativeCommon" : "", hooks: null });
+    } else {
+      viewsMsg("studio-msg", "Add a video first: pick “Commentary studio” on a result above, or load a source in Make Your Clips.", true);
+    }
+  }
+  async function setActiveRecording(filename) {
+    const st = state.views.studio; if (!st) return;
+    try {
+      const res = await fetch("/api/commentary/" + encodeURIComponent(st.key) + "/active", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ filename }) });
+      const d = await res.json();
+      if (!d.ok) throw new Error(d.error || "Could not use that recording.");
+      state.views.recordings = d.recordings || [];
+      renderStudioRecordings();
+      viewsMsg("studio-msg", filename ? "Active recording updated. Clips rendered from this source will include it, and the originality meter will count it." : "No active recording. Clips will be the plain source again.", false);
+    } catch (err) { viewsMsg("studio-msg", err.message, true); }
+  }
+  async function deleteRecording(filename) {
+    const st = state.views.studio; if (!st) return;
+    try {
+      const res = await fetch("/api/commentary/" + encodeURIComponent(st.key) + "/delete", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ filename }) });
+      const d = await res.json();
+      if (!d.ok) throw new Error(d.error || "Could not delete that recording.");
+      state.views.recordings = d.recordings || [];
+      renderStudioRecordings();
+      viewsMsg("studio-msg", "Recording deleted.", false);
+    } catch (err) { viewsMsg("studio-msg", err.message, true); }
+  }
+  function stopStudioTracks() {
+    const v = state.views;
+    if (v.recStream) { try { v.recStream.getTracks().forEach(t => t.stop()); } catch (e) {} v.recStream = null; }
+    if (v.recTimer) { clearInterval(v.recTimer); v.recTimer = null; }
+  }
+  function updateStudioTimer() {
+    const v = state.views;
+    if (!v.rec) { $("studio-rec-timer").textContent = ""; return; }
+    $("studio-rec-timer").textContent = "Recording… " + recDuration((Date.now() - v.recStarted) / 1000) + " (max 15:00)";
+  }
+  function setStudioRecordingUI(busy) {
+    const v = state.views, recording = !!v.rec;
+    $("studio-rec-voice").disabled = recording || !!busy;
+    $("studio-rec-face").disabled = recording || !!busy;
+    $("studio-rec-stop").hidden = !recording;
+    if (!recording && !busy) $("studio-rec-timer").textContent = "";
+    if (!recording) {
+      const prev = $("studio-preview");
+      prev.pause(); prev.srcObject = null; prev.removeAttribute("src"); prev.hidden = true;
+    }
+  }
+  async function startStudioRecording(kind) {
+    const v = state.views, st = v.studio;
+    if (!st) { viewsMsg("studio-msg", "Pick a video first — “Commentary studio” on a result, or “Use current source”.", true); return; }
+    if (v.rec) return;
+    viewsMsg("studio-msg", "");
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === "undefined") {
+      viewsMsg("studio-msg", "This browser cannot record inside the page. Use a recent Chrome, Edge or Firefox opened on localhost (or HTTPS).", true);
+      return;
+    }
+    const wantVideo = kind === "face";
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia(wantVideo
+        ? { audio: true, video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: "user" } }
+        : { audio: true });
+    } catch (err) {
+      viewsMsg("studio-msg", (wantVideo ? "Could not start the camera and microphone: " : "Could not start the microphone: ") + (err.message || "permission denied"), true);
+      return;
+    }
+    const prefs = wantVideo
+      ? ["video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm", "video/mp4"]
+      : ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus", "audio/mp4"];
+    let mime = "";
+    for (const m of prefs) { try { if (typeof MediaRecorder.isTypeSupported !== "function" || MediaRecorder.isTypeSupported(m)) { mime = m; break; } } catch (e) {} }
+    let recorder;
+    try { recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream); }
+    catch (err) { stream.getTracks().forEach(t => t.stop()); viewsMsg("studio-msg", "Could not start recording: " + err.message, true); return; }
+    const chunks = [], recKey = st.key, recMime = recorder.mimeType || mime || (wantVideo ? "video/webm" : "audio/webm");
+    recorder.addEventListener("dataavailable", (e) => { if (e.data && e.data.size) chunks.push(e.data); });
+    recorder.addEventListener("error", () => { viewsMsg("studio-msg", "The recording stopped with an error. Please try again.", true); });
+    recorder.addEventListener("stop", async () => {
+      const seconds = (Date.now() - v.recStarted) / 1000;
+      stopStudioTracks();
+      v.rec = null; v.recKind = "";
+      const blob = new Blob(chunks, { type: recMime });
+      setStudioRecordingUI(true);
+      if (blob.size < 1000 || seconds < 0.2) {
+        setStudioRecordingUI(false); renderStudioHeader();
+        viewsMsg("studio-msg", "That recording was too short. Record at least a second and try again.", true);
+        return;
+      }
+      viewsMsg("studio-msg", "Saving recording…", false);
+      try {
+        const fd = new FormData();
+        fd.append("kind", kind);
+        fd.append("file", blob, (kind === "face" ? "facecam" : "voiceover") + (recMime.includes("mp4") ? ".mp4" : (recMime.includes("ogg") ? ".ogg" : ".webm")));
+        const res = await fetch("/api/commentary/" + encodeURIComponent(recKey), { method: "POST", body: fd });
+        let d = {}; try { d = await res.json(); } catch (e) { throw new Error("The server sent an unexpected answer while saving the recording."); }
+        if (!d.ok) throw new Error(d.error || "Could not save the recording.");
+        if (v.studio && v.studio.key === recKey) { v.recordings = d.recordings || []; renderStudioRecordings(); }
+        setStudioRecordingUI(false);
+        renderStudioHeader();
+        if (v.studio && v.studio.key === recKey) { renderStudioHooks(); renderStudioScript(); }
+        viewsMsg("studio-msg", d.message || "Recording saved.", false);
+      } catch (err) {
+        setStudioRecordingUI(false); renderStudioHeader();
+        if (v.studio && v.studio.key === recKey) { renderStudioHooks(); renderStudioScript(); }
+        viewsMsg("studio-msg", err.message, true);
+      }
+    });
+    v.rec = recorder; v.recKind = kind; v.recChunks = chunks; v.recStream = stream; v.recKey = recKey; v.recStarted = Date.now();
+    const prev = $("studio-preview");
+    if (wantVideo) { prev.hidden = false; prev.srcObject = stream; try { await prev.play(); } catch (e) {} } else { prev.hidden = true; }
+    try { recorder.start(); } catch (err) {
+      stopStudioTracks(); v.rec = null; v.recKind = "";
+      viewsMsg("studio-msg", "Could not start recording: " + err.message, true); renderStudioHeader(); return;
+    }
+    updateStudioTimer();
+    v.recTimer = setInterval(updateStudioTimer, 250);
+    setStudioRecordingUI();
+    viewsMsg("studio-msg", wantVideo ? "Recording facecam… press Stop when you finish your take." : "Recording voiceover… press Stop when you finish your take.", false);
+  }
+  function stopStudioRecording() {
+    const v = state.views;
+    if (v.rec && v.rec.state !== "inactive") { try { v.rec.stop(); } catch (e) {} }
+  }
+
+  // ----- Originality meter (publish window)
+  function origExtras() {
+    return { own_edits: $("orig-edits").checked, own_text: $("orig-text").checked,
+             series: $("orig-series").checked, comparison: $("orig-comparison").checked,
+             comparison_note: $("orig-note").value.trim() };
+  }
+  function clipCameraForScore(clip) {
+    const cam = (clip && clip.camera) || {};
+    return { mode: cam.mode || state.settings.cameraMode || "track", zoom: cam.zoom || 1,
+             cx: cam.cx == null ? null : cam.cx, cy: cam.cy == null ? null : cam.cy, keyframes: cam.keyframes || null };
+  }
+  function originalityPayload() {
+    const t = state.publishing || {};
+    const idx = state.publishing ? findPublishedClip(state.publishing) : -1;
+    const clip = idx >= 0 ? state.clips[idx] : null;
+    return { upload_id: t.uploadId || "", key: t.key || "", license: t.license || "",
+             title: $("yt-publish-title-input").value.trim(), default_title: t.defaultTitle || "",
+             description: $("yt-publish-desc-input").value.trim(), auto_description: t.autoDesc || "",
+             series_id: t.seriesId || "", camera: clipCameraForScore(clip), extras: origExtras() };
+  }
+  async function refreshOriginality() {
+    if (!$("orig-box") || !state.publishing) return null;
+    const payload = originalityPayload();
+    const seq = ++state.origSeq;
+    $("orig-status").textContent = "Scoring what makes this clip yours…";
+    try {
+      const res = await fetch("/api/originality/score", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+      const d = await res.json();
+      if (seq !== state.origSeq) return state.orig;         // a newer keystroke already started another check
+      if (!d.ok) throw new Error(d.error || "Could not score originality.");
+      state.orig = d; renderOriginality(d);
+      return d;
+    } catch (err) {
+      if (seq === state.origSeq) $("orig-status").textContent = "Could not score originality: " + err.message;
+      return state.orig;
+    }
+  }
+  function scheduleOriginality() {
+    clearTimeout(state.origTimer);
+    state.origTimer = setTimeout(refreshOriginality, 280);
+  }
+  function renderOriginality(d) {
+    const score = Number(d.score) || 0;
+    const scoreEl = $("orig-score");
+    scoreEl.textContent = `${score}/${d.max || 100}`;
+    scoreEl.className = d.pass ? "pass" : "fail";
+    setBar($("orig-bar"), score);
+    $("orig-bar").setAttribute("aria-valuenow", String(score));
+    $("orig-status").textContent = (d.message || "") + (d.required ? "" : " This source is not marked Creative Commons, so the meter is guidance only.");
+    const list = $("orig-pillars"); list.replaceChildren();
+    (d.pillars || []).forEach(p => {
+      const li = document.createElement("li");
+      li.append(el("strong", "", `${p.label}: ${p.points}/${p.max}`));
+      li.append(el("span", "", p.detail || ""));
+      list.append(li);
+    });
+    const go = $("yt-publish-go");
+    if (go && !state.publishBusy) {
+      const blocked = !!d.required && !d.pass;
+      go.disabled = blocked;
+      go.textContent = blocked ? "Reach 50/100 to upload" : "Upload to YouTube";
+      go.title = blocked ? "Add your own voice, edits, text or a comparison until the score reaches 50." : "";
+    }
+  }
+
   function openPublish(idx) {
     const c = state.clips[idx];
     if (!c || !c.rendered) { msg("Render the clip first, then publish it.", true); return; }
@@ -596,22 +1203,38 @@
       ytMsg("Connect your YouTube channel first, then publish the clip.", true);
       return;
     }
+    const yt = state.youtubeLink || {};
+    const draft = state.publishDraft && state.publishDraft.video_id && state.publishDraft.video_id === yt.video_id ? state.publishDraft : null;
     // Track the upload by video + clip rank + file, never by the mutable array index alone.
     state.publishing = { idx, uploadId: state.upload && state.upload.upload_id, rank: c.rank,
-                         filename: c.rendered.filename, title: c.title || "" };
+                         filename: c.rendered.filename, title: c.title || "",
+                         key: yt.video_id || "", license: yt.license === "creativeCommon" ? "creativeCommon" : "",
+                         seriesId: draft ? draft.series_id || "" : "" };
     state.publishBusy = false;
     const sourceTitle = attribution().title || (state.youtubeLink && state.youtubeLink.title) || "";
     const baseTitle = c.title || (c.hook ? c.hook : `Clip ${c.rank}${sourceTitle ? " – " + sourceTitle : ""}`);
+    const autoDesc = c.description || "";
     $("yt-publish-clip").textContent = `Clip ${c.rank} · ${Math.round(c.end - c.start)}s · ${c.rendered.filename}`;
-    $("yt-publish-title-input").value = baseTitle.slice(0, 100);
-    $("yt-publish-desc-input").value = c.description || "";
+    $("yt-publish-title-input").value = ((draft && draft.title) || baseTitle).slice(0, 100);
+    $("yt-publish-desc-input").value = (draft && draft.description) || autoDesc;
+    state.publishing.defaultTitle = baseTitle.slice(0, 100);
+    state.publishing.autoDesc = autoDesc;
     $("yt-publish-privacy").value = "private";
     $("yt-publish-kids").checked = false;
     $("yt-publish-progress").hidden = true; setBar($("yt-publish-bar"), 0);
     $("yt-publish-result").hidden = true; $("yt-publish-link").textContent = "";
     showError($("yt-publish-msg"), "");
-    const go = $("yt-publish-go"); go.disabled = false; go.textContent = "Upload to YouTube";
+    // Reset the originality meter for this clip (series framing stays ticked when a series draft was applied).
+    $("orig-edits").checked = false; $("orig-text").checked = false;
+    $("orig-series").checked = !!state.publishing.seriesId;
+    $("orig-comparison").checked = false; $("orig-note").value = "";
+    $("orig-note-field").hidden = true;
+    state.orig = null;
+    const go = $("yt-publish-go"); go.disabled = true; go.textContent = "Upload to YouTube"; go.title = "";
+    $("orig-score").textContent = "…"; $("orig-score").className = "";
+    setBar($("orig-bar"), 0); $("orig-pillars").replaceChildren();
     openModal($("yt-publish-modal"), $("yt-publish-title-input"));
+    refreshOriginality();
   }
   // Where is the clip being published right now? (matched by video, rank and rendered file)
   function findPublishedClip(target) {
@@ -648,15 +1271,26 @@
       showError($("yt-publish-msg"), "The description must keep the disclaimer. Keep the generated description.");
       return;
     }
+    // Final originality check before spending a YouTube upload quota: the server
+    // enforces the same 50/100 gate for Creative Commons sources.
+    const orig = await refreshOriginality();
+    if (orig && orig.required && !orig.pass) {
+      showError($("yt-publish-msg"), orig.message || "Originality must reach 50/100 before a Creative Commons clip can be uploaded.");
+      return;
+    }
     const go = $("yt-publish-go"); go.disabled = true; go.textContent = "Uploading…";
     state.publishBusy = true;
     showError($("yt-publish-msg"), ""); $("yt-publish-progress").hidden = false; setBar($("yt-publish-bar"), 0);
+    const payload = originalityPayload();
     try {
       const res = await fetch("/api/youtube/upload", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ upload_id: target.uploadId, filename: target.filename,
           title, description, creator, privacy: $("yt-publish-privacy").value,
-          made_for_kids: $("yt-publish-kids").checked }) });
+          made_for_kids: $("yt-publish-kids").checked,
+          key: payload.key, license: payload.license, series_id: payload.series_id,
+          default_title: payload.default_title, auto_description: payload.auto_description,
+          camera: payload.camera, extras: payload.extras }) });
       const d = await res.json();
       if (!d.ok) throw new Error(d.error);
       trackJob(d.job_id);
@@ -2714,6 +3348,25 @@
     if (dq) dq.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); runDiscover(); } });
     if ($("discover-go")) $("discover-go").addEventListener("click", runDiscover);
     if ($("discover-settings")) $("discover-settings").addEventListener("click", () => openSettings("youtube"));
+    // Views Engine: monetisation tracker, series builder, commentary studio
+    if ($("mon-refresh")) $("mon-refresh").addEventListener("click", () => loadMonetisation(true));
+    if ($("mon-goal-save")) $("mon-goal-save").addEventListener("click", saveMonetisationGoal);
+    if ($("series-select")) $("series-select").addEventListener("change", () => { fillSeriesForm(currentSeries()); viewsMsg("series-msg", ""); });
+    if ($("series-save")) $("series-save").addEventListener("click", saveSeries);
+    if ($("series-build")) $("series-build").addEventListener("click", buildSeriesEpisode);
+    if ($("series-delete")) $("series-delete").addEventListener("click", deleteSeries);
+    if ($("studio-current")) $("studio-current").addEventListener("click", studioUseCurrent);
+    if ($("studio-rec-voice")) $("studio-rec-voice").addEventListener("click", () => startStudioRecording("voice"));
+    if ($("studio-rec-face")) $("studio-rec-face").addEventListener("click", () => startStudioRecording("face"));
+    if ($("studio-rec-stop")) $("studio-rec-stop").addEventListener("click", stopStudioRecording);
+    if ($("studio-script-copy")) $("studio-script-copy").addEventListener("click", async () => {
+      const text = (state.views.script && state.views.script.full_text) || "";
+      if (!text) return;
+      const ok = await copyText(text);
+      const b = $("studio-script-copy"); b.textContent = ok ? "Copied ✓" : "Copy failed";
+      setTimeout(() => { b.textContent = "Copy script"; }, 1500);
+    });
+    window.addEventListener("beforeunload", stopStudioTracks);
     $("copy-desc").addEventListener("click", async () => {
       try { await navigator.clipboard.writeText($("attr-preview").value); }
       catch (e) { $("attr-preview").select(); document.execCommand("copy"); }
@@ -2788,6 +3441,20 @@
     });
     $("yt-publish-cancel").addEventListener("click", closePublish);
     $("yt-publish-go").addEventListener("click", publishToYouTube);
+    // Originality meter: rescore as the title, description or declarations change.
+    ["yt-publish-title-input", "yt-publish-desc-input"].forEach(id => {
+      const e = $(id); if (e) e.addEventListener("input", scheduleOriginality);
+    });
+    ["orig-edits", "orig-text", "orig-series"].forEach(id => {
+      const e = $(id); if (e) e.addEventListener("change", scheduleOriginality);
+    });
+    if ($("orig-comparison")) $("orig-comparison").addEventListener("change", () => {
+      const on = $("orig-comparison").checked;
+      $("orig-note-field").hidden = !on;
+      if (on) $("orig-note").focus();
+      scheduleOriginality();
+    });
+    if ($("orig-note")) $("orig-note").addEventListener("input", scheduleOriginality);
     $("yt-publish-modal").addEventListener("click", (e) => {
       if (e.target === $("yt-publish-modal")) closePublish();
     });

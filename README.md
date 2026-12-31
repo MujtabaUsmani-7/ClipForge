@@ -17,6 +17,13 @@ Optional extras, all off until you choose them:
   uploader marked them as Creative Commons, with minimum-view filters, updated caption/description
   suggestions, and a one-click **Use as source** that feeds the normal permission-gated clip, render
   and publish flow. Creative Commons is **not** "copyright free" - see section D5.
+* **Views Engine** (in the same **Views Engine** category) - growth tools built around the CC finder:
+  rising-clip ranking (views/hour, views vs channel size, freshness), a three-line hook generator for
+  the first two seconds, a Commentary studio that records a voiceover or facecam reaction in the
+  browser and mixes it into rendered clips, a Series builder with automatic part numbering, an
+  Originality meter that blocks plain crop-and-caption reposts of CC sources, and a Monetisation
+  tracker showing subscribers/watch hours still needed, days left to your goal date and which
+  formats bring in the most subscribers. Details in section D6.
 
 ---------------------------------------------------------------------------
 ## A. Installation on Windows (about 10 minutes, one time)
@@ -65,14 +72,17 @@ Close the black window (or press Ctrl+C) to stop it.
    and a different video always starts with empty credit fields and an unticked box. Files still follow the
    24-hour automatic cleanup.
    **Or find a Creative Commons source:** use the category switch at the very top of the page —
-   **Make Your Clips** is the main workflow, **Find CC Videos** opens the Creative Commons finder
-   (the **Find CC videos** link in the top menu does the same). Pick a topic and
-   filters (for example 500K+ views, last 90 days), press **Find CC videos**, then **Use as source** on a
-   result. The video link, creator, title and Creative Commons licence are filled in for you, and each
-   result card includes an updated caption and description you can copy. Review the credit, tick the
-   permission box yourself, then **Download and create clips**, render, and press **Publish to YouTube**
-   on the rendered clip. **Use as source** switches back to **Make Your Clips** with the chosen video
-   in place. The finder never skips the permission tick and never uploads by itself.
+   **Make Your Clips** is the main workflow, **Views Engine** opens the Creative Commons finder plus
+   the Views Engine tools (the **Views Engine** link in the top menu does the same). Pick a topic and
+   filters (for example 500K+ views, last 90 days), choose **Rising now** or **Most viewed**, press
+   **Find rising CC videos**, then **Use as source** on a result. The video link, creator, title and
+   Creative Commons licence are filled in for you, and each result card includes three hooks, an
+   updated caption and description you can copy. Review the credit, tick the permission box
+   yourself, then **Download and create clips**, render, and press **Publish to YouTube** on the
+   rendered clip. **Use as source** switches back to **Make Your Clips** with the chosen video in
+   place. The finder never skips the permission tick and never uploads by itself. Before you render,
+   open **Commentary studio** on a result (or use your current source) to record a voiceover or
+   facecam reaction - the active recording for that source is mixed into its clips automatically.
 2. **Credit the creator** - enter the original creator's name and tick the permission box. For a
    Creative Commons source the description also gets licence wording and a reminder that the licence can
    change and may not cover every clip, song or logo in the video. If you edit the link to a different
@@ -276,6 +286,61 @@ reports what YouTube's API says at search time and adds licence wording to the s
 description - it cannot verify the actual rights. Check the video page and licence yourself before
 publishing, and keep the credit and disclaimer.
 
+## D6. Views Engine: what each tool does (and its limits)
+All six tools live in the **Views Engine** category, next to the CC finder.
+
+* **Rising clips** - every search result gets `views/hour` (view count divided by age since
+  publication), `views vs channel size` (view count divided by the channel's subscriber count from
+  `channels.list`; one extra quota unit per 50 channels) and a freshness penalty. The rising score is
+  `(0.6 x log10(views/hour) + 0.4 x log10(views per subscriber)) x 1/(1 + age in days/120)`, rounded
+  to two decimals. Results are sorted by that score by default, so a two-day-old clip from a small
+  channel can rank above a three-year-old video with millions of views. **Most viewed** still sorts
+  by raw views. If channel sizes cannot be read (hidden subscriber count or a quota error) the
+  channel part falls back to a neutral value and the page says so. The score is a heuristic from
+  public counts, not YouTube Analytics retention or impressions.
+* **Hook generator** - three opening lines for the first two seconds of each clip: a question, a
+  bold claim, and a "watch what happens at the end" line, each with a one-line delivery tip. They
+  are built from the video title and can be copied; `/api/views/hooks` generates them for any title.
+  They are templates, not tested viral hooks, and may read awkwardly for unusual titles.
+* **Commentary studio** - pick a video and the studio shows a suggested five-part, ~30 second
+  script (hook, setup, your take, payoff, call to action) to rewrite in your own words, then records
+  a voiceover (microphone) or facecam reaction (camera + microphone) with the browser's
+  MediaRecorder. Recordings are validated with ffprobe and stored on this computer under
+  `views/commentary/<source key>/`. The active recording is mixed into clips rendered from that
+  source: a voiceover is layered over the lowered original audio, and a facecam is layered the same
+  way plus shown picture-in-picture in the bottom-right corner. Recordings are keyed by the YouTube
+  video ID, so a take recorded before downloading is picked up after download. In-page recording
+  needs a recent Chrome, Edge or Firefox on `localhost` (or HTTPS) and microphone/camera permission;
+  recordings are not uploaded anywhere. The suggested script is a skeleton, not finished writing.
+* **Series builder** - save a series with a name, a niche and a repeatable title format using
+  `{series}`, `{topic}` and `{part}` (the format must include `{part}`). **Build next episode**
+  fills the format, adds a pre-filled credit/CC/disclaimer description and hashtags, and advances
+  the part counter (for example "Why the hoverboard recall went wrong, part 4" then part 5). **Use
+  in Publish window** carries the episode title, description and series framing into the next
+  Publish window for that source. Series live in `views/views.json`.
+* **Originality meter** - in the Publish to YouTube window, a 0-100 score with a 50-point pass mark
+  for clips made from a Creative Commons source (own uploads see the score as guidance only):
+  * Your voice / face (25): 25 points when a Commentary studio recording exists on the server for
+    that source. The browser cannot fake this checkbox - it is read from stored recordings.
+  * Edits (25): 25 for confirmed extra edits or a manual camera path with two or more keyframes; 15
+    for one manual keyframe; 12 for a custom fixed/stacked/zoomed framing; 0 for the automatic crop.
+  * Text (25): 10 each for a title changed from the default, a rewritten description, declared
+    on-screen text/script, or series framing (capped at 25).
+  * Comparison / added context (25): 25 when declared with a note of at least 10 characters.
+  A plain crop with the automatic caption and credit therefore scores 0 and cannot be uploaded.
+  The server re-checks the score in `/api/youtube/upload` before any upload job is created. The
+  edit, text and comparison declarations are self-reported in the form (they are not verified by
+  analysing the rendered video), so treat the score as a checklist, not proof of originality.
+* **Monetisation tracker** - reads the connected channel's subscriber count and 50 newest uploads
+  from the YouTube Data API and compares them with the YouTube Partner Program thresholds shown in
+  the app: 1,000 subscribers and either 4,000 public watch hours in 12 months or 10 million Shorts
+  views in 90 days. It shows each goal's current value, progress bar and how much is still needed,
+  your goal date and days left, and a breakdown of which formats bring in the most subscribers.
+  Subscribers-by-format and watch hours need YouTube Analytics (`yt-analytics.readonly`), which the
+  app requests when you connect/reconnect YouTube; without that scope the tracker says so and falls
+  back to estimated Shorts views and views-by-format. Shorts views are views of uploads up to 60
+  seconds long in the last 90 days. The tracker is informational; YouTube makes the final decision.
+
 ## E. How scoring works (honest summary)
 Each suggested clip gets a 0-100 "AI Estimated Highlight" score: speech content 30%, opening hook 14%,
 recognised hook type 16%, audio energy 22%, completeness 18%. Visual activity is not scored. Clips start/end on sentence
@@ -315,9 +380,11 @@ services/: video_processor (FFmpeg), transcription (Faster-Whisper), audio_analy
 highlight_detector, ai_clips (optional viral AI), framing (face detection), subtitles, clip_generator,
 pipeline / render_pipeline / jobs, attribution, youtube_metadata, youtube_fetch (optional link download),
 youtube_pipeline, youtube_auth (optional OAuth + upload + read API), youtube_upload, youtube_discover
-(Creative Commons finder), system_check
+(Creative Commons finder + rising ranking), views_engine (hooks, series, originality, monetisation),
+commentary (Commentary studio recordings), system_check
 templates/index.html - static/css/style.css - static/js/app.js - models/ (face detector files - do not delete) -
-uploads, work, outputs, secrets/ (tokens and AI keys - never share this folder)
+uploads, work, outputs, views/ (series settings, goal date and commentary recordings - local only),
+secrets/ (tokens and AI keys - never share this folder)
 
 ## G. Known limits / planned
 Real audience-retention analytics (the owner's private YouTube Analytics data) are not used yet; scores are estimates.
@@ -326,6 +393,13 @@ optional, requires you to own or have permission for the video, and can be block
 the original file is always the most reliable option. The optional YouTube account connection publishes clips and
 can read search results. The Creative Commons finder only reports YouTube's licence flag - it is not legal advice
 and cannot guarantee that a video, or every piece of media inside it, is free to reuse.
+
+Views Engine limits: the rising score is a heuristic from public counts; hooks and commentary
+scripts are templates, not tested viral content; the Originality meter cannot verify self-declared
+edits, text or comparisons and is not a legal or YouTube policy decision; the Monetisation tracker
+needs a connected YouTube account, and subscriber-by-format/watch-hour figures need the analytics
+permission (without it the fallback values are clearly labelled estimates). Commentary recordings
+and series settings are stored locally under `views/` and follow the 24-hour cleanup for recordings.
 
 To deploy on a server later, run the Flask app with a production server such as waitress or gunicorn instead of
 `python app.py`, use HTTPS, set `HOST` / `PORT` deliberately, and register the matching HTTPS redirect URI in Google

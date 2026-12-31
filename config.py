@@ -6,6 +6,7 @@ BASE_DIR = Path(__file__).resolve().parent
 UPLOAD_DIR = BASE_DIR / "uploads"     # original videos uploaded by the user
 OUTPUT_DIR = BASE_DIR / "outputs"     # finished clips (Phase 4)
 WORK_DIR = BASE_DIR / "work"          # temporary files per video (extracted audio, etc.)
+VIEWS_DIR = BASE_DIR / "views"        # Views Engine: series settings + commentary recordings
 SECRETS_DIR = BASE_DIR / "secrets"    # OAuth tokens and AI keys (never served to the browser)
 
 # Maximum upload size (2 GB). Lower this if your computer has little disk space.
@@ -33,7 +34,7 @@ DEBUG = False   # keep False: debug mode exposes developer tools
 
 
 def ensure_folders():
-    for folder in (UPLOAD_DIR, OUTPUT_DIR, WORK_DIR, SECRETS_DIR):
+    for folder in (UPLOAD_DIR, OUTPUT_DIR, WORK_DIR, VIEWS_DIR, SECRETS_DIR):
         folder.mkdir(exist_ok=True)
 
 # ---------------------------------------------------------------- Phase 3: analysis
@@ -73,6 +74,8 @@ YOUTUBE_SCOPES = [
     "profile",
     "https://www.googleapis.com/auth/youtube.readonly",
     "https://www.googleapis.com/auth/youtube.upload",
+    # Optional: lets the monetisation tracker read watch hours and subscribers gained per video.
+    "https://www.googleapis.com/auth/yt-analytics.readonly",
 ]
 # Optional: a YouTube Data API v3 key used only for the Creative Commons finder.
 # A connected YouTube account with read permission works too; the key is an

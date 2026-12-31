@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import subprocess
 import threading
 import time
@@ -193,6 +194,69 @@ def save_recording(key: str, kind: str, file_storage) -> dict:
                 (folder / old["filename"]).unlink(missing_ok=True)
             except OSError:
                 pass
+        meta["active"] = final_name
+        _write_meta(key, meta)
+        return _public(key, meta)
+
+
+def save_generated(key: str, kind: str, src_path, mime: str = "") -> dict:
+    """Store a server-side produced voiceover (AI TTS or an Auto Create take).
+
+    The file is copied into the normal recordings folder and made active, so the
+    originality meter's server-side voice check and normal renders see it too.
+    """
+    if kind not in KINDS:
+        raise CommentaryError("Choose voiceover or facecam.")
+    if not KEY_RE.match(key or ""):
+        raise CommentaryError("That source key is not valid.")
+    src = Path(src_path)
+    if not src.is_file():
+        raise CommentaryError("The generated voiceover file is missing.")
+    src_ext = src.suffix.lower().lstrip(".")
+    ext = src_ext if src_ext in ("webm", "mp4", "m4a", "ogg") else _extension_for(mime)
+    if ext not in ("webm", "mp4", "m4a", "ogg"):
+        ext = "m4a"
+    folder = _folder(key)
+    folder.mkdir(parents=True, exist_ok=True)
+    stamp = int(time.time() * 1000)
+    final_name = f"{kind}_{stamp:013d}.{ext}"
+    final = folder / final_name
+    if final.exists():
+        final_name = f"{kind}_{stamp + 1:013d}.{ext}"
+        final = folder / final_name
+    try:
+        shutil.copyfile(src, final)
+    except OSError as exc:
+        raise CommentaryError(f"Could not save the generated voiceover: {exc}")
+    try:
+        info = _probe(final)
+        if info["duration"] < 0.2:
+            raise CommentaryError("The voiceover is too short.")
+        if info["duration"] > MAX_SECONDS:
+            raise CommentaryError("The voiceover is too long (maximum 15 minutes).")
+        if not info["has_audio"]:
+            raise CommentaryError("The voiceover has no audio track.")
+        if kind == "face" and not info["has_video"]:
+            raise CommentaryError("The facecam recording has no video.")
+    except Exception:
+        try:
+            final.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    with _LOCK:
+        meta = _read_meta(key)
+        rec = {"filename": final_name, "kind": kind, "size_bytes": final.stat().st_size,
+               "duration": info["duration"], "mime": mime or ("audio/mp4" if ext == "m4a" else f"audio/{ext}"),
+               "created_at": time.time()}
+        meta["recordings"].append(rec)
+        while len(meta["recordings"]) > MAX_RECORDINGS_PER_KEY:
+            old = meta["recordings"].pop(0)
+            if old["filename"] != final_name:
+                try:
+                    (folder / old["filename"]).unlink(missing_ok=True)
+                except OSError:
+                    pass
         meta["active"] = final_name
         _write_meta(key, meta)
         return _public(key, meta)

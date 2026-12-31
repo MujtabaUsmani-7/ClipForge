@@ -506,6 +506,105 @@
             <p id="studio-rec-note" class="muted small">Your browser will ask for microphone (and camera) permission. Nothing is uploaded anywhere except this computer.</p>
           </div>
           <div id="studio-recordings" class="studio-recordings"></div>
+
+          <!-- AUTO CREATE: transcribe → script → voice → mix + captions → metadata → review → approve → publish -->
+          <div class="auto-box" id="auto-box">
+            <div class="views-head">
+              <div>
+                <span class="views-kicker">One-click commentary clip</span>
+                <h4>Auto Create</h4>
+              </div>
+              <button id="auto-start" class="btn small primary" type="button">Auto Create</button>
+            </div>
+            <p class="muted small">Turns the selected Creative Commons video (or your current source) and your uploaded file into a ready-to-review commentary clip: transcript + key frames → 3 hooks and a 20–40 second script → AI voice or your own recording → voice mixed over lowered original audio with word-timed captions → title, description and CC BY credit. Nothing is published until you press <strong>Approve</strong>, and a failed step can be retried on its own.</p>
+            <p id="auto-msg" class="msg" role="status" hidden></p>
+            <div id="auto-progress" hidden>
+              <div class="auto-top"><strong id="auto-title"></strong><span id="auto-status" class="muted small"></span></div>
+              <ol id="auto-steps" class="auto-steps"></ol>
+              <div id="auto-voice-choice" class="auto-voice" hidden>
+                <div class="field two">
+                  <div>
+                    <label for="auto-voice-mode">Voice option</label>
+                    <select id="auto-voice-mode">
+                      <option value="tts">AI text-to-speech (built-in voices)</option>
+                      <option value="recorded">Record my own voice</option>
+                    </select>
+                  </div>
+                  <div id="auto-tts-row">
+                    <label for="auto-voice-name">AI voice</label>
+                    <select id="auto-voice-name"></select>
+                  </div>
+                </div>
+                <div class="views-actions">
+                  <button id="auto-voice-go" class="btn small primary" type="button">Generate voice</button>
+                  <button id="auto-rec-start" class="btn small" type="button" hidden>● Record my take</button>
+                  <button id="auto-rec-stop" class="btn small danger" type="button" hidden>■ Stop recording</button>
+                  <span id="auto-rec-timer" class="muted small" role="timer"></span>
+                </div>
+                <p id="auto-voice-note" class="muted small"></p>
+              </div>
+              <div id="auto-analysis" class="auto-analysis" hidden></div>
+            </div>
+            <div id="auto-review" hidden>
+              <h4>Review, edit and approve</h4>
+              <div class="auto-review-grid">
+                <div class="auto-preview-col">
+                  <video id="auto-preview-video" controls playsinline preload="metadata"></video>
+                  <p id="auto-preview-note" class="muted small"></p>
+                </div>
+                <div class="auto-edit-col">
+                  <span class="discover-hooks-label">3 hooks for the first two seconds — pick one to open your clip</span>
+                  <div id="auto-hooks" class="hook-list"></div>
+                  <label for="auto-script">Commentary script (20–40 seconds, grounded in transcript + frames)</label>
+                  <textarea id="auto-script" rows="7" maxlength="5000"></textarea>
+                  <p id="auto-script-meta" class="muted small"></p>
+                  <label for="auto-opinion">Add your own opinion / context (optional)</label>
+                  <textarea id="auto-opinion" rows="2" maxlength="600" placeholder="Your take — saved into the script and spoken in the next voiceover."></textarea>
+                  <div class="views-actions">
+                    <button id="auto-script-save" class="btn small primary" type="button">Save script &amp; opinion</button>
+                    <button id="auto-voice-toggle" class="btn small" type="button">Change voice / regenerate</button>
+                  </div>
+                  <p id="auto-script-msg" class="msg" role="status" hidden></p>
+                  <div id="auto-meta-fields" hidden>
+                    <label for="auto-meta-title">YouTube title</label>
+                    <input id="auto-meta-title" type="text" maxlength="100">
+                    <label for="auto-meta-desc">Description (keeps creator credit, CC BY link and disclaimer)</label>
+                    <textarea id="auto-meta-desc" rows="7" maxlength="4900"></textarea>
+                    <div class="views-actions">
+                      <button id="auto-meta-save" class="btn small" type="button">Save title &amp; description</button>
+                    </div>
+                    <p id="auto-meta-msg" class="msg" role="status" hidden></p>
+                  </div>
+                  <div id="auto-approve-box" hidden>
+                    <p id="auto-credit" class="muted small"></p>
+                    <div class="views-actions">
+                      <button id="auto-approve" class="btn small primary" type="button">Approve for publishing</button>
+                      <span id="auto-approved" class="muted small"></span>
+                    </div>
+                  </div>
+                  <div id="auto-publish-box" hidden>
+                    <div class="field two">
+                      <div>
+                        <label for="auto-privacy">YouTube privacy</label>
+                        <select id="auto-privacy">
+                          <option value="private" selected>Private (default)</option>
+                          <option value="unlisted">Unlisted</option>
+                          <option value="public">Public</option>
+                        </select>
+                      </div>
+                      <label class="toggle"><input id="auto-kids" type="checkbox"> Made for kids</label>
+                    </div>
+                    <div class="views-actions">
+                      <button id="auto-publish" class="btn small primary" type="button">Publish to YouTube</button>
+                    </div>
+                    <div id="auto-publish-progress" class="progress" hidden><div id="auto-publish-bar" role="progressbar" aria-label="Auto Create YouTube upload progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"></div></div>
+                    <p id="auto-publish-msg" class="msg" role="status" hidden></p>
+                    <p id="auto-publish-result" class="muted small" hidden><a id="auto-publish-link" target="_blank" rel="noopener"></a></p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
         </article>
       </div>
     </section>

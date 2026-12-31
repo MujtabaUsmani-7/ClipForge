@@ -717,6 +717,228 @@ def main():
             commentary.cleanup_old(0)
     check("Views Engine: rising rank, hooks, series, originality, commentary, monetisation", views_tools)
 
+    def auto_create_tools():
+        import hashlib
+        import json
+        import uuid
+        import config
+        import app as app_module
+        from services import auto_create as ac, commentary
+
+        saved_dirs = (config.VIEWS_DIR, config.UPLOAD_DIR, config.OUTPUT_DIR, config.WORK_DIR)
+        root = tmp / "auto"
+        config.VIEWS_DIR, config.UPLOAD_DIR = root / "views", root / "uploads"
+        config.OUTPUT_DIR, config.WORK_DIR = root / "outputs", root / "work"
+        for folder in (config.VIEWS_DIR, config.UPLOAD_DIR, config.OUTPUT_DIR, config.WORK_DIR):
+            folder.mkdir(parents=True, exist_ok=True)
+        uid, key = uuid.uuid4().hex, "rrrrrrrrrrr"
+        up = config.UPLOAD_DIR / f"{uid}.mp4"
+        shutil.copyfile(video, up)
+        (config.UPLOAD_DIR / f"{uid}.json").write_text(json.dumps({
+            "original_name": "selftest.mp4", "title": "Why This Camera Failed", "creator": "Retro Lab",
+            "source_url": f"https://www.youtube.com/watch?v={key}", "license": "creativeCommon",
+            "source_video_id": key}), encoding="utf-8")
+        sid = None
+        saved = (ac.transcribe, ac.list_tts_voices, ac._synthesize_tts)
+        from services import youtube_auth as ya
+        saved_auth = (ya.status, app_module.jobs.create_job, app_module.jobs.start)
+        spoken = []          # guards: the self-test must never reach a real YouTube upload
+
+        def forbid_upload(*args, **kwargs):
+            spoken.append(1)
+            raise RuntimeError("self-test tried to start a real upload")
+
+        ya.status = lambda: {"configured": False, "connected": False, "upload_allowed": False, "channel": None}
+        app_module.jobs.create_job = forbid_upload
+        app_module.jobs.start = forbid_upload
+        voice_wav = tmp / "audio.wav"
+        # A short silent WAV the fake TTS "returns" so the render step can read it.
+        subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+                        "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono", "-t", "45",
+                        str(voice_wav)], check=True, creationflags=getattr(vp, "_NO_WINDOW", 0))
+
+        lines = ["Most people think a good short video needs a big budget and a complicated setup.",
+                 "But the truth is simpler than that.",
+                 "The strongest clips usually start with one clear idea and one honest moment.",
+                 "Look closely at how the camera stays still while the speaker talks.",
+                 "Nothing is rushing you, and the frame gives the words room to land.",
+                 "When you make your own version, keep the pace steady and cut the extra setup.",
+                 "Let the audience discover the point with you instead of telling them everything."]
+
+        def fake_transcribe(wav_path, duration, on_progress=None, model_name=None, language=None):
+            if on_progress:
+                on_progress(0.5)
+            segs = [{"start": 1.0 + i * 4.0, "end": 4.6 + i * 4.0, "text": s} for i, s in enumerate(lines)]
+            return {"language": "en", "segments": segs, "model": "selftest-mock"}
+
+        def fake_tts(text, voice_name, session_id, on_progress=None):
+            if on_progress:
+                on_progress(0.5)
+            duration = float(ac._ffprobe(voice_wav)["duration"])
+            words = ac._timed_words(text, 0.1, max(1.0, duration - 0.4))
+            return {"path": voice_wav, "duration": duration, "words": words}
+
+        def wait_for(s, want=None, timeout=240):
+            t0 = time.time()
+            while time.time() - t0 < timeout:
+                cur = ac.get_session(s)
+                statuses = {x["key"]: x["status"] for x in cur["steps"]}
+                if cur["running"]:
+                    time.sleep(0.4)
+                    continue
+                if any(v == "failed" for v in statuses.values()):
+                    return cur
+                if want and statuses.get(want[0]) == want[1]:
+                    return cur
+                if not want and all(v == "done" for v in statuses.values()):
+                    return cur
+                time.sleep(0.4)
+            return ac.get_session(s)
+
+        try:
+            ac.transcribe = fake_transcribe
+            ac.list_tts_voices = lambda force=False: [{"name": "Test Voice", "gender": "Neutral", "culture": "en-US"}]
+            ac._synthesize_tts = fake_tts
+            # Structure varies with the video/title seed instead of being fixed.
+            names = {ac.STRUCTURES[hashlib.sha1(f"{k}|title|Some transcript".encode()).digest()[0] % len(ac.STRUCTURES)]["name"]
+                     for k in range(16)}
+            if len(names) < 2:
+                raise RuntimeError("script structure does not vary between videos")
+            client = app_module.app.test_client()
+            r = client.get("/api/auto/voices")
+            if r.status_code != 200 or not r.get_json().get("ok"):
+                raise RuntimeError("/api/auto/voices failed")
+            if client.post("/api/auto/create", data="key=x", content_type="text/plain").status_code != 415:
+                raise RuntimeError("Auto Create accepted a non-JSON state-changing write")
+            s = ac.create_session({"key": key, "upload_id": uid, "title": "Why This Camera Failed",
+                                   "channel": "Retro Lab", "url": f"https://www.youtube.com/watch?v={key}",
+                                   "license": "creativeCommon"})
+            sid = s["id"]
+            s = wait_for(sid, ("voice", "waiting"))
+            if any(x["status"] == "failed" for x in s["steps"]):
+                raise RuntimeError(f"analyse/script failed: {[(x['key'], x['error']) for x in s['steps'] if x['status'] == 'failed']}")
+            if len(s["hooks"]) != 3 or not s["script"] or not (20 <= s["script"]["est_seconds"] <= 40):
+                raise RuntimeError(f"hooks/script shape is wrong: {s['hooks']} {s['script']}")
+            if not s["analysis"] or not s["analysis"]["frames"]:
+                raise RuntimeError("analysis has no sampled key frames")
+            # Grounding: local script may only quote the transcript and report frame observations.
+            body = s["script"]["text"].lower()
+            transcript_lines = [x.lower() for x in lines]
+            quoted = any(" ".join(line.split()[:6]) in body for line in transcript_lines if len(line.split()) >= 6)
+            if not quoted or "frames" not in body:
+                raise RuntimeError(f"local script is not grounded in transcript + frames: {s['script']['text']}")
+            if any(t.lower() in body for t in ("http://", "https://")) or "made up" in body:
+                raise RuntimeError("local script added facts that are not in the transcript or frames")
+            if s["can_approve"]:
+                raise RuntimeError("approval was possible before a voice/preview existed")
+            s = ac.request_voice(sid, {"mode": "tts", "voice": "Test Voice"})
+            s = wait_for(sid)
+            bad = [(x["key"], x["error"]) for x in s["steps"] if x["status"] != "done"]
+            if bad:
+                raise RuntimeError(f"Auto Create pipeline did not finish: {bad}")
+            if not s["preview"] or not s["preview"]["captions"] or not s["voice"] or not s["metadata"]:
+                raise RuntimeError("preview, captions, voice or metadata missing")
+            desc = s["metadata"]["description"]
+            for needle in ("Retro Lab", "Creative Commons Attribution", f"https://www.youtube.com/watch?v={key}", "Disclaimer"):
+                if needle not in desc:
+                    raise RuntimeError(f"metadata description is missing {needle!r}")
+            if not s["can_approve"]:
+                raise RuntimeError("a finished preview + metadata should be approvable")
+            # Publishing is blocked until Approve, and approval is reset by edits.
+            try:
+                ac.prepare_publish(sid)
+                raise RuntimeError("prepare_publish allowed an unapproved clip")
+            except ac.AutoCreateError:
+                pass
+            a = ac.approve(sid)
+            if not a["approved"] or not a["originality"]["pass"]:
+                raise RuntimeError(f"approval failed: {a['originality']}")
+            info = ac.prepare_publish(sid)
+            if info["privacy_default"] != "private":
+                raise RuntimeError("publishing did not default to private")
+            s2 = ac.update_script(sid, {"script": s["script"]["text"], "opinion": "I think the still frame is the strongest part."})
+            if s2["approved"] or s2["can_approve"] or "still frame is the strongest part" not in s2["script"]["text"]:
+                raise RuntimeError("editing the script did not reset approval / append the opinion")
+            try:
+                ac.approve(sid)
+                raise RuntimeError("approve succeeded after the script changed")
+            except ac.AutoCreateError:
+                pass
+            # Only a failed step can be retried, and retrying resumes from that step.
+            try:
+                ac.retry_step(sid, "render")
+                raise RuntimeError("a non-failed step was retried")
+            except ac.AutoCreateError:
+                pass
+
+            def fail_voice(sess):
+                sess["steps"]["voice"].update({"status": "failed", "error": "simulated failure"})
+            ac._mutate(sid, fail_voice)
+            analyse_before = ac.get_session(sid)["steps"][0]["detail"]
+            ac.retry_step(sid, "voice")
+            s3 = wait_for(sid)
+            if any(x["status"] != "done" for x in s3["steps"]) or not s3["can_approve"]:
+                raise RuntimeError(f"retry from the failed voice step did not finish: {[(x['key'], x['status'], x['error']) for x in s3['steps']]}")
+            if s3["steps"][0]["detail"] != analyse_before:
+                raise RuntimeError("retry re-ran the analyse step instead of resuming from voice")
+            # Metadata validation rejects missing credit/disclaimer.
+            try:
+                ac.update_metadata(sid, {"title": "New title", "description": "no credit here"})
+                raise RuntimeError("metadata without credit/disclaimer was accepted")
+            except ac.AutoCreateError:
+                pass
+            s4 = ac.update_metadata(sid, {"title": "A new grounded title #shorts", "description": desc + "\nMy own edit."})
+            if s4["approved"]:
+                raise RuntimeError("editing metadata did not reset approval")
+            # Route-level guards: publishing requires YouTube + approval; the upload itself is stubbed, never started.
+            if client.post(f"/api/auto/{sid}/publish", json={"privacy": "private"}).status_code not in (401, 403):
+                raise RuntimeError("Auto Create publish did not require a connected YouTube account")
+            ya.status = lambda: {"configured": True, "connected": True, "upload_allowed": True, "channel": {"title": "Stub"}}
+            created = []
+
+            class _NoStart:
+                id = "stubjob"
+
+            def fake_job(upload_id, options, stages=None, kind="job", client_token=None):
+                created.append({"upload_id": upload_id, "options": options, "kind": kind})
+                return dict(_NoStart.__dict__)
+            app_module.jobs.create_job = fake_job
+            app_module.jobs.start = lambda *a, **k: None
+            blocked = client.post(f"/api/auto/{sid}/publish", json={"privacy": "private"})
+            if blocked.status_code == 200 or created:
+                raise RuntimeError("Auto Create publish did not block an unapproved clip")
+            a = ac.approve(sid)
+            if a["originality"]["score"] < 50 or not a["originality"]["pass"]:
+                raise RuntimeError(f"Auto Create originality gate did not pass at {a['originality']['score']}")
+            ok = client.post(f"/api/auto/{sid}/publish", json={"privacy": "public", "made_for_kids": False})
+            body = ok.get_json()
+            if ok.status_code != 200 or not body.get("ok") or len(created) != 1:
+                raise RuntimeError(f"approved Auto Create publish was not accepted: {ok.status_code} {body}")
+            opts = created[0]["options"]
+            if (created[0]["kind"] != "publish" or opts.get("auto_session") != sid or opts.get("filename") != "preview.mp4"
+                    or opts.get("privacy") != "public" or "Retro Lab" not in opts.get("description", "")
+                    or "Disclaimer" not in opts.get("description", "")):
+                raise RuntimeError(f"Auto Create publish options are wrong: {opts}")
+            if client.post(f"/api/auto/{sid}/publish", json={"privacy": "secret"}).status_code == 200:
+                raise RuntimeError("Auto Create publish accepted an invalid privacy value")
+            r = client.post(f"/api/auto/{sid}/voice", data="mode=tts", content_type="application/x-www-form-urlencoded")
+            if r.status_code != 415:
+                raise RuntimeError("Auto Create accepted a non-JSON voice request")
+            if client.get(f"/api/auto/{sid}").status_code != 200:
+                raise RuntimeError("Auto Create session GET failed")
+            if spoken:
+                raise RuntimeError("self-test reached the real upload path")
+            return "grounded script/hooks, voice, mix+captions, metadata credit, retry-only-failed, approval gate, publish guard OK"
+        finally:
+            ac.transcribe, ac.list_tts_voices, ac._synthesize_tts = saved
+            ya.status, app_module.jobs.create_job, app_module.jobs.start = saved_auth
+            config.VIEWS_DIR, config.UPLOAD_DIR, config.OUTPUT_DIR, config.WORK_DIR = saved_dirs
+            try:
+                shutil.rmtree(root, ignore_errors=True)
+            except OSError:
+                pass
+    check("Auto Create: grounded script, voice mix, captions, approval gate, retry", auto_create_tools)
+
     if "--speech" in sys.argv:
         def speech():
             from services.transcription import transcribe

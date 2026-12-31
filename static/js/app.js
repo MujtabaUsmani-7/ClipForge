@@ -26,7 +26,13 @@
     // Views Engine: studio selection, recordings, series, monetisation, originality meter
     views: { loaded: false, mon: null, monBusy: false, series: [], presets: [],
              studio: null, recordings: [], rec: null, recKind: "", recTimer: null,
-             recStarted: 0, script: null, seriesEpisode: null },
+             recStarted: 0, script: null, seriesEpisode: null,
+             // Auto Create: guided commentary clip session, polling and voice recording
+             auto: null, autoTimer: null, autoToken: 0, autoPolling: false, autoSync: "",
+             autoShowVoice: false, autoVoices: null, autoVoicesPromise: null, autoVoicesMsg: "",
+             autoScriptDirty: false, autoMetaDirty: false, autoRec: null, autoRecStream: null,
+             autoRecChunks: [], autoRecTimer: null, autoRecStarted: 0, autoRecSid: "",
+             autoPublishBusy: false, autoPublishFails: 0, autoPublishToken: 0 },
     orig: null, origSeq: 0, origTimer: null, publishDraft: null,
   };
 
@@ -673,6 +679,7 @@
   function loadViewsEngine() {
     if (!state.views.mon) loadMonetisation(false);
     loadSeries();
+    if (!state.views.studio) renderStudioHeader();
   }
 
   // ----- Monetisation tracker
@@ -909,7 +916,8 @@
     $("studio-hooks").hidden = !st;
     $("studio-script-wrap").hidden = true;
     $("studio-record").hidden = !st;
-    if (!st) { $("studio-recordings").replaceChildren(); return; }
+    if ($("auto-box")) $("auto-box").hidden = !st;
+    if (!st) { $("studio-recordings").replaceChildren(); renderAuto(); return; }
   }
   function renderStudioRecordings() {
     const box = $("studio-recordings");
@@ -973,6 +981,7 @@
       else if (!d.ok) viewsMsg("studio-msg", d.error || "Could not load recordings for this video.", true);
     } catch (e) { /* recordings list unavailable right now */ }
     renderStudioRecordings();
+    loadAuto();
   }
   function renderStudioHooks() {
     const st = state.views.studio;
@@ -982,12 +991,14 @@
     const list = el("div", "hook-list"); hookRows(st.hooks, list); box.append(list); box.hidden = false;
   }
   function selectStudio(item) {
-    if (state.views.rec) { viewsMsg("studio-msg", "Stop the current recording before switching videos.", true); return; }
+    if (state.views.rec || state.views.autoRec) { viewsMsg("studio-msg", "Stop the current recording before switching videos.", true); return; }
     state.views.studio = { key: item.key, title: item.title || "Untitled video", channel: item.channel || "",
       url: item.url || "", license: item.license === "creativeCommon" ? "creativeCommon" : "",
       hooks: Array.isArray(item.hooks) && item.hooks.length === 3 ? item.hooks : null };
     state.views.recordings = []; state.views.script = null;
-    renderStudioHeader(); renderStudioHooks(); renderStudioRecordings();
+    stopAutoPoll(); state.views.auto = null; state.views.autoSync = "";
+    state.views.autoShowVoice = false; state.views.autoScriptDirty = false; state.views.autoMetaDirty = false;
+    renderStudioHeader(); renderStudioHooks(); renderStudioRecordings(); renderAuto();
     loadStudio();
   }
   function studioUseCurrent() {
@@ -1057,6 +1068,7 @@
     const v = state.views, st = v.studio;
     if (!st) { viewsMsg("studio-msg", "Pick a video first — “Commentary studio” on a result, or “Use current source”.", true); return; }
     if (v.rec) return;
+    if (v.autoRec) { viewsMsg("studio-msg", "Stop the Auto Create recording first.", true); return; }
     viewsMsg("studio-msg", "");
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === "undefined") {
       viewsMsg("studio-msg", "This browser cannot record inside the page. Use a recent Chrome, Edge or Firefox opened on localhost (or HTTPS).", true);
@@ -1128,6 +1140,505 @@
   function stopStudioRecording() {
     const v = state.views;
     if (v.rec && v.rec.state !== "inactive") { try { v.rec.stop(); } catch (e) {} }
+  }
+
+  // ----- Auto Create: guided transcript → script → voice → mixed preview → metadata → review → approve → publish
+  const AUTO_STATE_LABEL = { pending: "Queued", running: "Running", done: "Done", failed: "Failed", waiting: "Needs you" };
+  async function autoPost(path, body) {
+    const res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+    let d = {};
+    try { d = await res.json(); } catch (e) { throw new Error("The server sent an unexpected answer. Is ClipForge still running?"); }
+    if (!d.ok) throw new Error(d.error || "The Auto Create request failed.");
+    return d;
+  }
+  function stopAutoPoll() {
+    const v = state.views;
+    v.autoToken = (v.autoToken || 0) + 1;
+    v.autoPolling = false;
+    if (v.autoTimer) { clearTimeout(v.autoTimer); v.autoTimer = null; }
+  }
+  function startAutoPoll() {
+    const v = state.views;
+    if (!v.auto || v.autoPolling) return;
+    v.autoPolling = true;
+    const sid = v.auto.id, token = v.autoToken;
+    const tick = async () => {
+      if (v.autoToken !== token) return;
+      try {
+        const res = await fetch("/api/auto/" + encodeURIComponent(sid));
+        const d = await res.json();
+        if (!d.ok) throw new Error(d.error || "Could not load the Auto Create session.");
+        if (v.autoToken !== token) return;
+        if (!v.auto || v.auto.id !== sid) { v.autoPolling = false; return; }
+        v.auto = d;
+        renderAuto();
+        const active = d.running || (d.steps || []).some(s => s.status === "running");
+        if (active) { v.autoTimer = setTimeout(tick, 800); }
+        else { v.autoPolling = false; v.autoTimer = null; }
+      } catch (err) {
+        if (v.autoToken !== token) return;
+        v.autoTimer = setTimeout(tick, 1600);   // a single dropped poll should not stop progress
+      }
+    };
+    v.autoTimer = setTimeout(tick, 500);
+  }
+  function autoApply(d) {
+    if (!d || !d.ok) throw new Error((d && d.error) || "Auto Create did not answer.");
+    state.views.auto = d;
+    renderAuto();
+    const active = d.running || (d.steps || []).some(s => s.status === "running");
+    if (active) startAutoPoll();
+  }
+  function fillAutoVoices() {
+    const sel = $("auto-voice-name");
+    if (!sel) return;
+    const voices = state.views.autoVoices || [];
+    const keep = sel.value;
+    sel.replaceChildren();
+    if (!voices.length) {
+      const o = document.createElement("option"); o.value = ""; o.textContent = "No built-in voices found"; sel.append(o); sel.disabled = true; return;
+    }
+    sel.disabled = false;
+    voices.forEach(voice => {
+      const o = document.createElement("option");
+      o.value = voice.name;
+      o.textContent = voice.name + (voice.gender ? " (" + voice.gender + ")" : "") + (voice.culture ? " · " + voice.culture : "");
+      sel.append(o);
+    });
+    const a = state.views.auto;
+    const want = keep || (a && a.voice && a.voice.mode === "tts" ? a.voice.voice_name : "");
+    if (want && voices.some(x => x.name === want)) sel.value = want;
+  }
+  function ensureAutoVoices() {
+    const v = state.views;
+    if (v.autoVoices) { fillAutoVoices(); return Promise.resolve(v.autoVoices); }
+    if (v.autoVoicesPromise) return v.autoVoicesPromise;
+    v.autoVoicesPromise = (async () => {
+      try {
+        const d = await (await fetch("/api/auto/voices")).json();
+        if (d.ok) { v.autoVoices = d.voices || []; v.autoVoicesMsg = d.message || ""; }
+        else { v.autoVoices = []; v.autoVoicesMsg = d.error || ""; }
+      } catch (e) { v.autoVoices = []; v.autoVoicesMsg = "Could not load the built-in voices."; }
+      fillAutoVoices();
+      if (v.auto) renderAuto();
+      return v.autoVoices;
+    })();
+    return v.autoVoicesPromise;
+  }
+  function renderAuto() {
+    const v = state.views, d = v.auto;
+    const prog = $("auto-progress"), rev = $("auto-review");
+    if (!prog || !rev) return;
+    const startBtn = $("auto-start");
+    if (startBtn) startBtn.textContent = d ? "Start over" : "Auto Create";
+    if (!d || !v.studio || v.studio.key !== d.key) { prog.hidden = true; rev.hidden = true; return; }
+    if (v.autoRenderedId !== d.id) {
+      v.autoRenderedId = d.id; v.autoSync = ""; v.autoScriptDirty = false; v.autoMetaDirty = false;
+      v.autoShowVoice = false; v.autoPublishResult = null; v.autoPublishBusy = false; v.autoPublishFails = 0;
+      v.autoPublishToken = (v.autoPublishToken || 0) + 1;
+      $("auto-script").value = ""; $("auto-opinion").value = "";
+      $("auto-meta-title").value = ""; $("auto-meta-desc").value = "";
+      viewsMsg("auto-script-msg", ""); viewsMsg("auto-meta-msg", ""); viewsMsg("auto-publish-msg", "");
+      $("auto-publish-progress").hidden = true; $("auto-publish-result").hidden = true;
+      $("auto-publish-link").textContent = "";
+      $("auto-voice-mode").dataset.sid = "";
+    }
+    prog.hidden = false;
+    $("auto-title").textContent = d.source_title || "Auto Create clip";
+    const steps = d.steps || [];
+    const runningStep = steps.find(s => s.status === "running");
+    const failedStep = steps.find(s => s.status === "failed");
+    const waitingStep = steps.find(s => s.status === "waiting");
+    const doneCount = steps.filter(s => s.status === "done").length;
+    let statusText;
+    if (runningStep) statusText = "Step " + (steps.indexOf(runningStep) + 1) + "/" + steps.length + " running…";
+    else if (failedStep) statusText = "Paused at “" + failedStep.label + "” — press Retry";
+    else if (waitingStep) statusText = "Action needed below";
+    else if (steps.length && doneCount === steps.length) statusText = "All steps done — review below";
+    else statusText = doneCount + "/" + steps.length + " steps done";
+    $("auto-status").textContent = statusText;
+
+    const ol = $("auto-steps");
+    ol.replaceChildren();
+    steps.forEach((s, i) => {
+      const li = el("li", "auto-step " + (s.status || "pending"));
+      const head = el("div", "auto-step-head");
+      const dot = el("span", "auto-step-dot");
+      dot.textContent = s.status === "done" ? "✓" : s.status === "failed" ? "!" : s.status === "running" ? "…" : String(i + 1);
+      head.append(dot, el("span", "auto-step-label", s.label || s.key), el("span", "auto-step-state", AUTO_STATE_LABEL[s.status] || s.status || "Queued"));
+      li.append(head);
+      if (s.detail) li.append(el("p", "auto-step-detail", s.detail));
+      if (s.status === "failed" || s.status === "running") {
+        const bar = el("div", "auto-step-bar"), fill = document.createElement("i");
+        fill.style.width = Math.max(2, Math.round((Number(s.progress) || 0) * 100)) + "%";
+        bar.append(fill); li.append(bar);
+      }
+      if (s.status === "failed" && s.error) li.append(el("p", "auto-step-error", s.error));
+      if (s.status === "failed") {
+        const act = el("div", "auto-step-actions");
+        const btn = el("button", "btn small primary", "Retry this step"); btn.type = "button";
+        btn.disabled = !!d.running;
+        btn.addEventListener("click", () => autoRetry(s.key));
+        act.append(btn); li.append(act);
+      }
+      ol.append(li);
+    });
+
+    // Voice choice: shown once the script exists and the voice is waiting, failed, or the user asked to redo it.
+    const voiceStep = steps.find(s => s.key === "voice");
+    const showVoice = !!(d.script && voiceStep && (voiceStep.status === "waiting" || voiceStep.status === "failed" || v.autoShowVoice));
+    $("auto-voice-choice").hidden = !showVoice;
+    if (showVoice) {
+      if (!v.autoVoices && !v.autoVoicesPromise) ensureAutoVoices();
+      const modeSel = $("auto-voice-mode");
+      if (modeSel.dataset.sid !== d.id) {
+        modeSel.value = (d.voice_request && d.voice_request.mode) || "tts";
+        modeSel.dataset.sid = d.id;
+      }
+      const mode = modeSel.value === "recorded" ? "recorded" : "tts";
+      $("auto-tts-row").hidden = mode !== "tts";
+      $("auto-voice-go").hidden = mode !== "tts";
+      $("auto-rec-start").hidden = mode !== "recorded";
+      $("auto-voice-go").disabled = !!d.running || (!!v.autoVoices && !v.autoVoices.length) || !!v.autoRec;
+      $("auto-rec-start").disabled = !!d.running || !!v.autoRec;
+      $("auto-rec-stop").hidden = !v.autoRec;
+      $("auto-rec-start").textContent = (d.voice && d.voice.mode === "recorded") ? "● Re-record my take" : "● Record my take";
+      $("auto-voice-go").textContent = d.voice ? "Regenerate AI voice" : "Generate AI voice";
+      const note = $("auto-voice-note");
+      if (mode === "tts") {
+        if (v.autoVoices && !v.autoVoices.length) note.textContent = v.autoVoicesMsg || "No built-in speech voices were found on this computer. Choose “Record my own voice” instead.";
+        else note.textContent = "AI text-to-speech uses the built-in Windows speech voices on this computer. " + (d.voice ? "Generating again replaces the voiceover, captions and preview." : "The voiceover is spoken from the script above, then captions are timed to it.");
+      } else {
+        note.textContent = "Record your take in this browser (microphone permission required). It stays on this computer and captions are aligned to your words. " + ((d.voice && d.voice.mode === "recorded" && d.voice.note) || "");
+      }
+    }
+
+    // Analysis: transcript window + sampled key frames (shows exactly what the script is grounded in).
+    const an = d.analysis, anBox = $("auto-analysis");
+    if (an && (an.frames || an.frames_summary)) {
+      anBox.replaceChildren();
+      anBox.append(el("p", "", "Clip window " + Number(an.clip_start || 0).toFixed(1) + "s–" + Number(an.clip_end || 0).toFixed(1) + "s (" + Number(an.window_duration || 0).toFixed(0) + "s) · transcript: " + (an.transcript_source || "saved analysis") + " · " + (an.frames_summary || "")));
+      if (Array.isArray(an.frames) && an.frames.length) {
+        const strip = el("div", "auto-frames");
+        an.frames.forEach(f => {
+          const cell = el("div", "auto-frame");
+          const img = document.createElement("img"); img.loading = "lazy"; img.alt = "Sampled frame at " + Number(f.t || 0).toFixed(1) + " seconds: " + (f.description || ""); img.src = f.url || "";
+          cell.append(img, el("span", "", Number(f.t || 0).toFixed(1) + "s · " + (f.description || "")));
+          strip.append(cell);
+        });
+        anBox.append(strip);
+      }
+      anBox.hidden = false;
+    } else { anBox.hidden = true; anBox.replaceChildren(); }
+
+    // Review screen (preview video, script + opinion, metadata, approval).
+    const voice = d.voice, preview = d.preview, meta = d.metadata;
+    rev.hidden = !(preview && voice);
+    if (rev.hidden) return;
+
+    const syncKey = [d.id, d.revision, voice.generated_at || 0, preview.rendered_at || 0,
+      meta ? (meta.generated_at || 0) + ":" + (meta.edited_at || 0) : 0,
+      d.metadata_edited ? 1 : 0, d.approved ? 1 : 0].join("|");
+    const changed = v.autoSync !== syncKey;
+    v.autoSync = syncKey;
+
+    const vid = $("auto-preview-video");
+    if (preview.url) {
+      if (vid.dataset.src !== preview.url) { vid.dataset.src = preview.url; vid.src = preview.url; try { vid.load(); } catch (e) {} }
+      let note = "Preview " + Number(preview.duration || 0).toFixed(1) + "s · " + (preview.captions || 0) + " caption lines · voice: " + (preview.voice_name || preview.voice_mode || "");
+      if (preview.warning) note += " · ⚠ " + preview.warning;
+      if (d.preview_stale) note += " · Out of date — regenerate the voice/preview.";
+      $("auto-preview-note").textContent = note;
+    } else {
+      vid.pause(); vid.removeAttribute("src"); vid.dataset.src = ""; try { vid.load(); } catch (e) {}
+      $("auto-preview-note").textContent = "";
+    }
+
+    const hooksBox = $("auto-hooks");
+    hooksBox.replaceChildren();
+    if (Array.isArray(d.hooks) && d.hooks.length) hookRows(d.hooks, hooksBox);
+    else hooksBox.append(el("p", "muted small", "No hooks yet."));
+
+    const scriptTa = $("auto-script");
+    if (d.script && changed && !v.autoScriptDirty && scriptTa.value !== (d.script.text || "")) scriptTa.value = d.script.text || "";
+    if (d.script) {
+      $("auto-script-meta").textContent = (d.script.word_count || 0) + " words · about " + (d.script.est_seconds || 0) + "s spoken · " + (d.script.structure || "") + " · " + (d.script.source === "ai" ? "AI, grounded in transcript + frames" : "local grounded template") + (d.script.note ? " — " + d.script.note : "");
+    }
+
+    if (meta && changed && !v.autoMetaDirty) {
+      $("auto-meta-title").value = meta.title || "";
+      $("auto-meta-desc").value = meta.description || "";
+    }
+    $("auto-meta-fields").hidden = !meta;
+    $("auto-meta-fields").querySelectorAll("input,textarea,button").forEach(f => { f.disabled = !!d.running || !meta; });
+
+    const approveBox = $("auto-approve-box");
+    approveBox.hidden = !meta;
+    if (meta) {
+      $("auto-credit").textContent = (meta.credit || "") + " · Keep the creator credit, CC BY note and disclaimer in the description.";
+      const approveBtn = $("auto-approve");
+      approveBtn.disabled = !d.can_approve || !!d.running;
+      approveBtn.textContent = d.approved ? "Approved ✓" : "Approve for publishing";
+      $("auto-approved").textContent = d.approved
+        ? "Approved for this exact preview — publishing is unlocked below."
+        : (d.can_approve ? "Approval is required before publishing."
+          : "The script, voice or metadata changed — regenerate the voice (and preview), then approve again.");
+    }
+
+    const pubBox = $("auto-publish-box");
+    pubBox.hidden = !(d.approved || v.autoPublishResult);
+    $("auto-publish").hidden = !d.approved;
+    $("auto-publish").disabled = v.autoPublishBusy || !d.approved;
+    $("auto-publish").textContent = v.autoPublishBusy ? "Uploading…" : (d.published && !v.autoPublishResult ? "Publish again" : "Publish to YouTube");
+    if (v.autoPublishResult) {
+      $("auto-publish-result").hidden = false;
+      const a = $("auto-publish-link");
+      a.href = v.autoPublishResult.url || "";
+      a.textContent = "Open on YouTube: " + (v.autoPublishResult.url || "");
+    } else {
+      $("auto-publish-result").hidden = true;
+      $("auto-publish-link").textContent = "";
+    }
+  }
+  async function loadAuto() {
+    const st = state.views.studio;
+    if (!st) return;
+    stopAutoPoll();
+    try {
+      const p = new URLSearchParams({ key: st.key });
+      if (state.upload && state.upload.upload_id) p.set("upload_id", state.upload.upload_id);
+      const d = await (await fetch("/api/auto/latest?" + p.toString())).json();
+      if (!d.ok) return;
+      if (!state.views.studio || state.views.studio.key !== st.key) return;
+      state.views.auto = d.session || null;
+      state.views.autoRenderedId = "";
+      renderAuto();
+      if (d.session) {
+        ensureAutoVoices();
+        if (d.session.running || (d.session.steps || []).some(s => s.status === "running")) startAutoPoll();
+      }
+    } catch (e) { /* Auto Create is optional; the studio still works without it */ }
+  }
+  async function autoStart() {
+    const v = state.views, st = v.studio;
+    if (!st) { viewsMsg("auto-msg", "Pick a video first — “Commentary studio” on a result, or “Use current source”.", true); return; }
+    if (v.auto && v.auto.running) { viewsMsg("auto-msg", "Auto Create is already running for this video.", true); return; }
+    if (!state.upload || !state.upload.upload_id) {
+      viewsMsg("auto-msg", "Upload your video file in Make Your Clips (or download the selected source) first — Auto Create needs the media on this computer.", true);
+      return;
+    }
+    if (v.auto && v.auto.id && typeof window.confirm === "function"
+        && !window.confirm("Start a new Auto Create session? Your current review, edits and approval will be left behind.")) return;
+    if (v.rec || v.autoRec) { viewsMsg("auto-msg", "Stop the current recording before starting Auto Create.", true); return; }
+    viewsMsg("auto-msg", "");
+    const btn = $("auto-start"); btn.disabled = true; btn.textContent = "Starting…";
+    try {
+      const d = await autoPost("/api/auto/create", { key: st.key, upload_id: state.upload.upload_id, title: st.title || "", channel: st.channel || "", url: st.url || "", license: st.license || "" });
+      v.autoRenderedId = "";
+      autoApply(d);
+      ensureAutoVoices();
+    } catch (err) { viewsMsg("auto-msg", err.message, true); }
+    finally { btn.disabled = false; renderAuto(); }
+  }
+  async function autoRetry(step) {
+    const v = state.views, d = v.auto;
+    if (!d) return;
+    try {
+      viewsMsg("auto-msg", "");
+      const res = await autoPost("/api/auto/" + d.id + "/retry", { step });
+      if (step === "voice") v.autoShowVoice = false;
+      autoApply(res);
+    } catch (err) { viewsMsg("auto-msg", err.message, true); }
+  }
+  async function autoScriptSave(quiet) {
+    const v = state.views, d = v.auto;
+    if (!d) return false;
+    const script = $("auto-script").value.trim(), opinion = $("auto-opinion").value.trim();
+    if (!script) { viewsMsg("auto-script-msg", "The commentary script cannot be empty.", true); return false; }
+    try {
+      const res = await autoPost("/api/auto/" + d.id + "/script", { script, opinion });
+      v.autoScriptDirty = false;
+      $("auto-opinion").value = "";
+      if (!quiet) viewsMsg("auto-script-msg", "Script saved." + (res.voice ? " Regenerate the voice to apply your changes, then approve again." : ""), false);
+      v.autoShowVoice = true;
+      autoApply(res);
+      return true;
+    } catch (err) { viewsMsg("auto-script-msg", err.message, true); return false; }
+  }
+  async function autoVoiceGo() {
+    const v = state.views;
+    if (!v.auto) return;
+    const mode = $("auto-voice-mode").value === "recorded" ? "recorded" : "tts";
+    try {
+      if (v.autoScriptDirty) { const ok = await autoScriptSave(true); if (!ok) return; }
+      const cur = v.auto;
+      if (!cur) return;
+      if (mode === "tts" && v.autoVoices && !v.autoVoices.length) { viewsMsg("auto-msg", v.autoVoicesMsg || "No built-in speech voices were found. Choose “Record my own voice” instead.", true); return; }
+      v.autoShowVoice = false;
+      const body = mode === "tts" ? { mode: "tts", voice: $("auto-voice-name").value || "" } : { mode: "recorded" };
+      const res = await autoPost("/api/auto/" + cur.id + "/voice", body);
+      viewsMsg("auto-msg", mode === "tts" ? "Generating the AI voiceover…" : "Record your take below, then it will be aligned and mixed automatically.", false);
+      autoApply(res);
+    } catch (err) { viewsMsg("auto-msg", err.message, true); v.autoShowVoice = true; renderAuto(); }
+  }
+  function autoStopRecTracks() {
+    const v = state.views;
+    if (v.autoRecStream) { try { v.autoRecStream.getTracks().forEach(t => t.stop()); } catch (e) {} v.autoRecStream = null; }
+    if (v.autoRecTimer) { clearInterval(v.autoRecTimer); v.autoRecTimer = null; }
+  }
+  async function autoStartRec() {
+    const v = state.views, d = v.auto;
+    if (!d || v.autoRec) return;
+    if (v.rec) { viewsMsg("auto-msg", "Stop the studio recording before recording an Auto Create voiceover.", true); return; }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === "undefined") {
+      viewsMsg("auto-msg", "This browser cannot record inside the page. Use a recent Chrome, Edge or Firefox opened on localhost (or HTTPS).", true);
+      return;
+    }
+    let stream;
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+    catch (err) { viewsMsg("auto-msg", "Could not start the microphone: " + (err.message || "permission denied"), true); return; }
+    const prefs = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus", "audio/mp4"];
+    let mime = "";
+    for (const m of prefs) { try { if (typeof MediaRecorder.isTypeSupported !== "function" || MediaRecorder.isTypeSupported(m)) { mime = m; break; } } catch (e) {} }
+    let rec;
+    try { rec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream); }
+    catch (err) { stream.getTracks().forEach(t => t.stop()); viewsMsg("auto-msg", "Could not start recording: " + err.message, true); return; }
+    const chunks = [], sid = d.id, recMime = rec.mimeType || mime || "audio/webm";
+    rec.addEventListener("dataavailable", e => { if (e.data && e.data.size) chunks.push(e.data); });
+    rec.addEventListener("error", () => viewsMsg("auto-msg", "The recording stopped with an error. Please try again.", true));
+    rec.addEventListener("stop", async () => {
+      const seconds = (Date.now() - v.autoRecStarted) / 1000;
+      autoStopRecTracks();
+      v.autoRec = null; v.autoRecChunks = []; v.autoRecStarted = 0;
+      $("auto-rec-stop").hidden = true; $("auto-rec-timer").textContent = "";
+      const blob = new Blob(chunks, { type: recMime });
+      if (blob.size < 1000 || seconds < 0.8) {
+        viewsMsg("auto-msg", "That recording was too short. Record at least a second and try again.", true);
+        renderAuto(); return;
+      }
+      viewsMsg("auto-msg", "Saving your voiceover…", false);
+      try {
+        const fd = new FormData();
+        fd.append("file", blob, "auto_voiceover" + (recMime.includes("mp4") ? ".mp4" : (recMime.includes("ogg") ? ".ogg" : ".webm")));
+        const res = await fetch("/api/auto/" + sid + "/voice/recording", { method: "POST", body: fd });
+        let out = {};
+        try { out = await res.json(); } catch (e) { throw new Error("The server sent an unexpected answer while saving the recording."); }
+        if (!out.ok) throw new Error(out.error || "Could not save the recording.");
+        if (!v.auto || v.auto.id !== sid) return;
+        v.autoShowVoice = false;
+        viewsMsg("auto-msg", "Recording saved. Aligning captions and mixing your preview…", false);
+        autoApply(out);
+      } catch (err) { viewsMsg("auto-msg", err.message, true); renderAuto(); }
+    });
+    v.autoRec = rec; v.autoRecChunks = chunks; v.autoRecStream = stream; v.autoRecSid = sid; v.autoRecStarted = Date.now();
+    try { rec.start(); }
+    catch (err) { autoStopRecTracks(); v.autoRec = null; viewsMsg("auto-msg", "Could not start recording: " + err.message, true); renderAuto(); return; }
+    $("auto-rec-stop").hidden = false; $("auto-rec-start").disabled = true;
+    $("auto-rec-timer").textContent = "Recording… 0:00";
+    v.autoRecTimer = setInterval(() => {
+      if (v.autoRec) $("auto-rec-timer").textContent = "Recording… " + recDuration((Date.now() - v.autoRecStarted) / 1000);
+    }, 250);
+    viewsMsg("auto-msg", "Recording your voiceover… press Stop when you finish your take.", false);
+  }
+  function autoStopRec() {
+    const v = state.views;
+    if (v.autoRec && v.autoRec.state !== "inactive") { try { v.autoRec.stop(); } catch (e) {} }
+  }
+  async function autoMetaSave(quiet) {
+    const v = state.views, d = v.auto;
+    if (!d) return false;
+    try {
+      const res = await autoPost("/api/auto/" + d.id + "/metadata", { title: $("auto-meta-title").value.trim(), description: $("auto-meta-desc").value.trim() });
+      v.autoMetaDirty = false;
+      if (!quiet) viewsMsg("auto-meta-msg", "Title and description saved. Approval was reset — review and Approve again.", false);
+      autoApply(res);
+      return true;
+    } catch (err) { viewsMsg("auto-meta-msg", err.message, true); return false; }
+  }
+  async function autoApprove() {
+    const v = state.views;
+    if (!v.auto) return;
+    try {
+      if (v.autoMetaDirty) { const ok = await autoMetaSave(true); if (!ok) return; }
+      const cur = v.auto;
+      if (!cur) return;
+      viewsMsg("auto-script-msg", ""); viewsMsg("auto-meta-msg", "");
+      const res = await autoPost("/api/auto/" + cur.id + "/approve", {});
+      v.autoPublishResult = null;
+      const score = res.originality;
+      viewsMsg("auto-msg", "Approved" + (score ? " — originality " + score.score + "/100" : "") + ". Publishing to YouTube is unlocked below.", false);
+      autoApply(res);
+    } catch (err) { viewsMsg("auto-msg", err.message, true); }
+  }
+  async function autoPublish() {
+    const v = state.views, d = v.auto;
+    if (!d) return;
+    if (!d.approved) { viewsMsg("auto-msg", "Press Approve before publishing.", true); return; }
+    if (v.autoPublishBusy) return;
+    try {
+      if (v.autoMetaDirty) { const ok = await autoMetaSave(true); if (!ok) return; }
+      const cur = v.auto;
+      if (!cur || !cur.approved) { viewsMsg("auto-msg", "Press Approve again before publishing.", true); return; }
+      v.autoPublishBusy = true; v.autoPublishFails = 0;
+      v.autoPublishToken = (v.autoPublishToken || 0) + 1;
+      const token = v.autoPublishToken;
+      v.autoPublishResult = null;
+      $("auto-publish").disabled = true; $("auto-publish-msg").hidden = true; $("auto-publish-result").hidden = true;
+      $("auto-publish-progress").hidden = false; setBar($("auto-publish-bar"), 0);
+      const res = await autoPost("/api/auto/" + cur.id + "/publish", { privacy: $("auto-privacy").value, made_for_kids: $("auto-kids").checked });
+      pollAutoPublish(res.job_id, cur.id, token);
+    } catch (err) {
+      v.autoPublishBusy = false;
+      viewsMsg("auto-publish-msg", err.message, true);
+      $("auto-publish").disabled = false; $("auto-publish-progress").hidden = true;
+    }
+  }
+  function pollAutoPublish(jobId, sid, token) {
+    const v = state.views;
+    const tick = async () => {
+      if (v.autoPublishToken !== token) return;
+      try {
+        const res = await fetch("/api/jobs/" + encodeURIComponent(jobId));
+        const d = await res.json();
+        if (!d.ok) throw new Error(d.error || "Could not check the upload.");
+        v.autoPublishFails = 0;
+        const job = d.job;
+        setBar($("auto-publish-bar"), job.available_progress);
+        const m = $("auto-publish-msg"); m.className = "msg"; showError(m, job.message || "");
+        if (["completed", "failed", "cancelled"].includes(job.status)) {
+          v.autoPublishBusy = false;
+          if (job.status === "completed" && job.result && job.result.youtube) {
+            const info = job.result.youtube;
+            v.autoPublishResult = info;
+            $("auto-publish-result").hidden = false;
+            const a = $("auto-publish-link"); a.href = info.url || ""; a.textContent = "Open on YouTube: " + (info.url || "");
+            showError(m, ""); $("auto-publish-progress").hidden = true;
+            try {
+              const sres = await (await fetch("/api/auto/" + sid)).json();
+              if (sres.ok && v.auto && v.auto.id === sid) { v.auto = sres; renderAuto(); }
+            } catch (e) { /* the upload still succeeded; the link above is valid */ }
+          } else {
+            viewsMsg("auto-publish-msg", job.error || "The upload did not finish.", true);
+            $("auto-publish").disabled = false; $("auto-publish-progress").hidden = true;
+          }
+          return;
+        }
+      } catch (err) {
+        if (v.autoPublishToken !== token) return;
+        v.autoPublishFails += 1;
+        if (v.autoPublishFails <= 4) {
+          viewsMsg("auto-publish-msg", "Reconnecting to check the upload… (attempt " + (v.autoPublishFails + 1) + ")", false);
+          setTimeout(tick, 1000 * Math.pow(2, v.autoPublishFails - 1));
+          return;
+        }
+        v.autoPublishBusy = false;
+        viewsMsg("auto-publish-msg", "Lost contact with the server. The upload may still finish on YouTube — check YouTube Studio before trying again.", true);
+        $("auto-publish").disabled = false; $("auto-publish-progress").hidden = true;
+        return;
+      }
+      if (v.autoPublishToken === token) setTimeout(tick, 800);
+    };
+    tick();
   }
 
   // ----- Originality meter (publish window)
@@ -3366,7 +3877,43 @@
       const b = $("studio-script-copy"); b.textContent = ok ? "Copied ✓" : "Copy failed";
       setTimeout(() => { b.textContent = "Copy script"; }, 1500);
     });
+    // Auto Create events
+    if ($("auto-start")) $("auto-start").addEventListener("click", autoStart);
+    if ($("auto-voice-mode")) $("auto-voice-mode").addEventListener("change", () => {
+      viewsMsg("auto-msg", ""); renderAuto();
+      if (state.views.auto && state.views.auto.script) ensureAutoVoices();
+    });
+    if ($("auto-voice-go")) $("auto-voice-go").addEventListener("click", autoVoiceGo);
+    if ($("auto-rec-start")) $("auto-rec-start").addEventListener("click", autoStartRec);
+    if ($("auto-rec-stop")) $("auto-rec-stop").addEventListener("click", autoStopRec);
+    if ($("auto-script-save")) $("auto-script-save").addEventListener("click", () => autoScriptSave(false));
+    if ($("auto-voice-toggle")) $("auto-voice-toggle").addEventListener("click", () => {
+      const v = state.views;
+      if (!v.auto) return;
+      v.autoShowVoice = !v.autoShowVoice;
+      renderAuto();
+      if (v.autoShowVoice && $("auto-voice-choice")) {
+        $("auto-voice-choice").scrollIntoView({ block: "nearest", behavior: "smooth" });
+        ensureAutoVoices();
+      }
+    });
+    ["auto-script", "auto-opinion"].forEach(id => {
+      if ($(id)) $(id).addEventListener("input", () => {
+        state.views.autoScriptDirty = true;
+        viewsMsg("auto-script-msg", "Unsaved changes — press Save script & opinion.", false);
+      });
+    });
+    if ($("auto-meta-save")) $("auto-meta-save").addEventListener("click", () => autoMetaSave(false));
+    ["auto-meta-title", "auto-meta-desc"].forEach(id => {
+      if ($(id)) $(id).addEventListener("input", () => {
+        state.views.autoMetaDirty = true;
+        viewsMsg("auto-meta-msg", "Unsaved changes — press Save title & description.", false);
+      });
+    });
+    if ($("auto-approve")) $("auto-approve").addEventListener("click", autoApprove);
+    if ($("auto-publish")) $("auto-publish").addEventListener("click", autoPublish);
     window.addEventListener("beforeunload", stopStudioTracks);
+    window.addEventListener("beforeunload", autoStopRecTracks);
     $("copy-desc").addEventListener("click", async () => {
       try { await navigator.clipboard.writeText($("attr-preview").value); }
       catch (e) { $("attr-preview").select(); document.execCommand("copy"); }

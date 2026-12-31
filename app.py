@@ -15,8 +15,8 @@ from flask import (Flask, Response, abort, jsonify, redirect, render_template, r
                    url_for)
 
 import config
-from services import (ai_clips, commentary, jobs, views_engine, youtube_auth, youtube_discover, youtube_fetch,
-                      youtube_pipeline, youtube_upload)
+from services import (ai_clips, auto_create, commentary, jobs, views_engine, youtube_auth, youtube_discover,
+                      youtube_fetch, youtube_pipeline, youtube_upload)
 from services.attribution import AttributionError, build_description, clean_attribution
 from services.framing import plan_framing
 from services.pipeline import load_analysis, rank, run_pipeline
@@ -60,6 +60,7 @@ def cleanup_old_files():
             except OSError:
                 pass
     commentary.cleanup_old(cutoff)
+    auto_create.cleanup_old(cutoff)
 
 
 def read_upload_meta(upload_id: str) -> dict:
@@ -230,7 +231,8 @@ def require_json_for_api_writes():
     /api/upload and the commentary recording upload are the exceptions: both
     are multipart file uploads.
     """
-    is_recording = (request.path.startswith("/api/commentary/")
+    is_recording = ((request.path.startswith("/api/commentary/")
+                     or (request.path.startswith("/api/auto/") and request.path.endswith("/voice/recording")))
                     and request.mimetype == "multipart/form-data")
     if (request.path.startswith("/api/") and request.path != "/api/upload" and not is_recording
             and request.method in ("POST", "PUT", "PATCH", "DELETE") and not request.is_json):
@@ -468,6 +470,134 @@ def serve_commentary(key, filename):
         abort(404)
     mime = "video/mp4" if path.suffix == ".mp4" else ("audio/ogg" if path.suffix == ".ogg" else "video/webm")
     return send_file(path, conditional=True, mimetype=mime)
+
+
+# ------------------------------ Auto Create (guided commentary clip) -------------
+@app.route("/api/auto/voices")
+def auto_voices():
+    voices = auto_create.list_tts_voices()
+    return jsonify({"ok": True, "voices": voices, "available": bool(voices),
+                    "message": "" if voices else "No built-in speech voices were found on this computer. Record your own voice instead."})
+
+
+@app.route("/api/auto/latest")
+def auto_latest():
+    key = str(request.args.get("key") or "").strip()
+    upload_id = str(request.args.get("upload_id") or "").strip()
+    if not auto_create.KEY_RE.match(key):
+        return error("Pick a video first.")
+    return jsonify({"ok": True, "session": auto_create.latest_session(key, upload_id)})
+
+
+@app.route("/api/auto/create", methods=["POST"])
+def auto_create_start():
+    data = request.get_json(silent=True) or {}
+    try:
+        return jsonify(auto_create.create_session(data))
+    except auto_create.AutoCreateError as exc:
+        return error(str(exc))
+
+
+@app.route("/api/auto/<sid>")
+def auto_get(sid):
+    try:
+        return jsonify(auto_create.get_session(sid))
+    except auto_create.AutoCreateError as exc:
+        return error(str(exc), 404)
+
+
+@app.route("/api/auto/<sid>/script", methods=["POST"])
+def auto_script(sid):
+    data = request.get_json(silent=True) or {}
+    try:
+        return jsonify(auto_create.update_script(sid, data))
+    except auto_create.AutoCreateError as exc:
+        return error(str(exc))
+
+
+@app.route("/api/auto/<sid>/metadata", methods=["POST"])
+def auto_metadata(sid):
+    data = request.get_json(silent=True) or {}
+    try:
+        return jsonify(auto_create.update_metadata(sid, data))
+    except auto_create.AutoCreateError as exc:
+        return error(str(exc))
+
+
+@app.route("/api/auto/<sid>/voice", methods=["POST"])
+def auto_voice(sid):
+    data = request.get_json(silent=True) or {}
+    try:
+        return jsonify(auto_create.request_voice(sid, data))
+    except auto_create.AutoCreateError as exc:
+        return error(str(exc))
+
+
+@app.route("/api/auto/<sid>/voice/recording", methods=["POST"])
+def auto_voice_recording(sid):
+    try:
+        return jsonify(auto_create.upload_recording(sid, request.files.get("file")))
+    except auto_create.AutoCreateError as exc:
+        return error(str(exc))
+
+
+@app.route("/api/auto/<sid>/retry", methods=["POST"])
+def auto_retry(sid):
+    data = request.get_json(silent=True) or {}
+    try:
+        return jsonify(auto_create.retry_step(sid, str(data.get("step") or "")))
+    except auto_create.AutoCreateError as exc:
+        return error(str(exc))
+
+
+@app.route("/api/auto/<sid>/approve", methods=["POST"])
+def auto_approve(sid):
+    try:
+        return jsonify(auto_create.approve(sid))
+    except auto_create.AutoCreateError as exc:
+        return error(str(exc))
+
+
+@app.route("/api/auto/<sid>/publish", methods=["POST"])
+def auto_publish(sid):
+    """Publish an APPROVED Auto Create preview to the connected YouTube channel."""
+    data = request.get_json(silent=True) or {}
+    state = youtube_auth.status()
+    if not state.get("connected"):
+        return error("Connect your YouTube channel first.", 401)
+    if not state.get("upload_allowed"):
+        return error("This YouTube connection does not have upload permission. Disconnect and connect again, "
+                     "and accept the upload permission on Google's screen.", 403)
+    try:
+        info = auto_create.prepare_publish(sid)
+    except auto_create.AutoCreateError as exc:
+        return error(str(exc))
+    privacy = str(data.get("privacy") or "private").strip().lower()
+    if privacy not in ("private", "unlisted", "public"):
+        return error("Choose private, unlisted or public.")
+    options = {"upload_id": info["upload_id"], "filename": info["filename"],
+               "title": info["title"], "description": info["description"], "privacy": privacy,
+               "made_for_kids": bool(data.get("made_for_kids")), "auto_session": info["id"]}
+    job = jobs.create_job(info["upload_id"], options, stages=[("youtube", "Uploading to YouTube", True)],
+                          kind="publish", client_token=job_client_token(data))
+    jobs.start(job["id"], youtube_upload.run_youtube_upload)
+    return jsonify({"ok": True, "job_id": job["id"], "privacy": privacy, "originality": info["originality"]})
+
+
+@app.route("/media/auto/<sid>/preview")
+def serve_auto_preview(sid):
+    path = auto_create.preview_path(sid)
+    if path is None:
+        abort(404)
+    return send_file(path, conditional=True, mimetype="video/mp4")
+
+
+@app.route("/media/auto/<sid>/frames/<name>")
+def serve_auto_frame(sid, name):
+    path = auto_create.frame_path(sid, name)
+    if path is None:
+        abort(404)
+    return send_file(path, conditional=True, mimetype="image/jpeg")
 
 
 # ------------------------------ Series builder -----------------------------------
@@ -1101,6 +1231,7 @@ def cleanup_everything():
             except OSError:
                 pass
     commentary.cleanup_all()
+    auto_create.cleanup_all()
     return jsonify({"ok": True, "removed": removed, "freed_mb": round(freed / 1024 / 1024, 1)})
 
 

@@ -352,12 +352,14 @@ def _codec_args(encoder, crf):
 
 
 def render_clip(video_path, meta, clip, fmt, settings, words, work_dir, out_path, metadata, on_progress=None, plan=None,
-                commentary=None):
+                commentary=None, subtitle_words=None):
     """Render one clip. `clip` = {index, start, end, camera, sub_style, pad_style}. Returns an info dict.
 
-    ``commentary`` is an optional Commentary studio recording ({kind, path}): a
-    voiceover is mixed over the source audio, a facecam is mixed in as a
-    picture-in-picture in the bottom-right corner.
+    ``commentary`` is an optional Commentary studio recording ({kind, path, duck}):
+    a voiceover is mixed over the source audio (which is lowered while it plays),
+    a facecam is mixed in as a picture-in-picture in the bottom-right corner.
+    ``subtitle_words`` (optional) replaces the source transcript for captions. The
+    words must already be timed from 0 (used by Auto Create for voice captions).
     """
     work_dir = Path(work_dir)
     start, end = float(clip["start"]), float(clip["end"])
@@ -368,8 +370,10 @@ def render_clip(video_path, meta, clip, fmt, settings, words, work_dir, out_path
     out_w, out_h = output_size(fmt, settings["quality"], meta["width"], meta["height"], geo)
 
     subs_file, sub_lines = None, 0
-    if settings["subtitles"] and words:
-        ass, sub_lines = build_ass(words, start, end, clip.get("sub_style") or settings["sub_style"],
+    sub_source = subtitle_words if subtitle_words is not None else words
+    sub_start, sub_end = (0.0, dur) if subtitle_words is not None else (start, end)
+    if settings["subtitles"] and sub_source:
+        ass, sub_lines = build_ass(sub_source, sub_start, sub_end, clip.get("sub_style") or settings["sub_style"],
                                    fmt == "vertical", out_w, out_h)
         if sub_lines:
             subs_file = f"subs_{clip['index']}.ass"
@@ -378,10 +382,15 @@ def render_clip(video_path, meta, clip, fmt, settings, words, work_dir, out_path
     # Commentary studio recording (if any): voiceover audio, facecam video + audio.
     rec_path = None
     rec_kind = ""
+    duck = 0.35
     if isinstance(commentary, dict) and commentary.get("path"):
         candidate = Path(commentary["path"])
         if candidate.is_file():
             rec_path, rec_kind = candidate, ("face" if commentary.get("kind") == "face" else "voice")
+            try:
+                duck = _clamp(float(commentary.get("duck", 0.35)), 0.0, 1.0)
+            except (TypeError, ValueError):
+                duck = 0.35
     has_src_audio = bool(meta.get("has_audio", True))
 
     graph = build_filter(geo, out_w, out_h, subs_file, meta.get("fps"), meta["width"], meta["height"],
@@ -390,7 +399,7 @@ def render_clip(video_path, meta, clip, fmt, settings, words, work_dir, out_path
         trim = f"atrim=0:{dur:.3f},asetpts=PTS-STARTPTS"
         graph += f";[1:a]{trim},volume=1.0,apad,atrim=0:{dur:.3f}[cv]"
         if has_src_audio:
-            graph += (f";[0:a]volume=0.35,apad,atrim=0:{dur:.3f}[oa]"
+            graph += (f";[0:a]volume={duck:.2f},apad,atrim=0:{dur:.3f}[oa]"
                       f";[oa][cv]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[aout]")
         else:
             graph += ";[cv]alimiter=limit=0.95[aout]"

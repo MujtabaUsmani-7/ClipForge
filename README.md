@@ -20,7 +20,9 @@ Optional extras, all off until you choose them:
 * **Views Engine** (in the same **Views Engine** category) - growth tools built around the CC finder:
   rising-clip ranking (views/hour, views vs channel size, freshness), a three-line hook generator for
   the first two seconds, a Commentary studio that records a voiceover or facecam reaction in the
-  browser and mixes it into rendered clips, a Series builder with automatic part numbering, an
+  browser and mixes it into rendered clips, an **Auto Create** button that turns a selected CC source
+  and your upload into a captioned, voiceover commentary clip for review and approval, a Series
+  builder with automatic part numbering, an
   Originality meter that blocks plain crop-and-caption reposts of CC sources, and a Monetisation
   tracker showing subscribers/watch hours still needed, days left to your goal date and which
   formats bring in the most subscribers. Details in section D6.
@@ -312,6 +314,36 @@ All six tools live in the **Views Engine** category, next to the CC finder.
   video ID, so a take recorded before downloading is picked up after download. In-page recording
   needs a recent Chrome, Edge or Firefox on `localhost` (or HTTPS) and microphone/camera permission;
   recordings are not uploaded anywhere. The suggested script is a skeleton, not finished writing.
+* **Auto Create** - press **Auto Create** in the Commentary studio with a video selected and an
+  uploaded file loaded. The server runs five separately tracked steps and saves progress after each:
+  1. **Analyse** - transcribes the speech (reusing saved analysis when available), picks a 20-40
+     second sentence-bounded window and samples up to 8 key frames, describing only measurable
+     computer-vision facts (faces detected, brightness, colour tone).
+  2. **Script** - writes three hooks and a 20-40 second commentary script using only the transcript
+     and those frame observations, adding analysis/interpretation rather than just describing. If
+     the optional AI provider is configured it is asked with a strict "do not invent facts" prompt;
+     otherwise a deterministic local template quotes the transcript and reports the frame
+     observations. The structure (question / claim / watch opening and block order) is chosen from a
+     hash of the video and title, so it varies between videos.
+  3. **Voice** - offer two options: AI text-to-speech using the installed Windows speech voices
+     (generated sentence by sentence, with word timings), or record your own take in the browser.
+     Recorded takes are aligned with Whisper word timestamps when the speech model is available,
+     otherwise captions follow proportional script timing.
+  4. **Render** - mixes the voice over the clip while lowering the original audio (to 25%), pads or
+     trims to fit, and burns in word-timed captions.
+  5. **Metadata** - writes a title, description, CC BY credit with creator name and the original
+     video link, plus the disclaimer. Edits keep those required parts.
+  The review screen shows the preview video, the three hooks, an editable script, an "own opinion"
+  field (appended to the script), voice controls to regenerate the AI voice or re-record, editable
+  title/description, and an **Approve** button. Editing the script, voice or metadata resets
+  approval and requires a fresh preview before approving again. **Publish to YouTube** is unlocked
+  only after approval for the exact preview, defaults to **private**, never uploads automatically,
+  and still passes the server-side credit/disclaimer and Originality gate. A failed step shows its
+  error and a **Retry this step** button that resumes from that step only (finished steps are not
+  repeated). Sessions live under `views/autocreate/<session id>/`. Limits: the "AI" voice is the
+  operating system's speech synthesizer, not a cloud neural voice; the local script is a grounded
+  template and can sound formulaic; computer-vision frame notes are basic and may miss context; the
+  CC credit describes the selected source, so make sure the uploaded file really corresponds to it.
 * **Series builder** - save a series with a name, a niche and a repeatable title format using
   `{series}`, `{topic}` and `{part}` (the format must include `{part}`). **Build next episode**
   fills the format, adds a pre-filled credit/CC/disclaimer description and hashtags, and advances
@@ -381,9 +413,9 @@ highlight_detector, ai_clips (optional viral AI), framing (face detection), subt
 pipeline / render_pipeline / jobs, attribution, youtube_metadata, youtube_fetch (optional link download),
 youtube_pipeline, youtube_auth (optional OAuth + upload + read API), youtube_upload, youtube_discover
 (Creative Commons finder + rising ranking), views_engine (hooks, series, originality, monetisation),
-commentary (Commentary studio recordings), system_check
+commentary (Commentary studio recordings), auto_create (Auto Create pipeline, TTS, grounded script), system_check
 templates/index.html - static/css/style.css - static/js/app.js - models/ (face detector files - do not delete) -
-uploads, work, outputs, views/ (series settings, goal date and commentary recordings - local only),
+uploads, work, outputs, views/ (series settings, goal date, commentary recordings and Auto Create sessions - local only),
 secrets/ (tokens and AI keys - never share this folder)
 
 ## G. Known limits / planned
@@ -400,6 +432,11 @@ edits, text or comparisons and is not a legal or YouTube policy decision; the Mo
 needs a connected YouTube account, and subscriber-by-format/watch-hour figures need the analytics
 permission (without it the fallback values are clearly labelled estimates). Commentary recordings
 and series settings are stored locally under `views/` and follow the 24-hour cleanup for recordings.
+Auto Create session scratch files follow the same cleanup. Auto Create limits: scripts and hooks are
+only as grounded as the transcript and the basic frame observations; the local template is
+formulaic; Windows-only built-in voices are the only TTS option, so on other systems record your own
+voice; TTS word timing is proportional per phrase rather than forced alignment; and no real YouTube
+upload, private-data analytics or in-browser microphone flow is exercised by the self-test.
 
 To deploy on a server later, run the Flask app with a production server such as waitress or gunicorn instead of
 `python app.py`, use HTTPS, set `HOST` / `PORT` deliberately, and register the matching HTTPS redirect URI in Google

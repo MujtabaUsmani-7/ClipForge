@@ -406,11 +406,13 @@ body.job-active .action-bar{display:none}
 /* ---------- Creative Commons discovery ---------- */
 .section-sub{color:var(--muted);max-width:780px;margin:-6px 0 18px}
 .discover-card{padding:22px}
-.discover-controls{display:grid;grid-template-columns:minmax(220px,2fr) repeat(3,minmax(150px,1fr)) auto;gap:12px;align-items:end}
+.discover-controls{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;align-items:end}
 .discover-controls .field{min-width:0;margin:0}
 .discover-controls .field label{white-space:nowrap}
 .discover-controls select{min-width:0;width:100%}
-.discover-go-field{display:flex;flex-direction:column}
+.discover-query,.discover-go-field{grid-column:span 2}
+.discover-go-field{display:flex;flex-direction:column;justify-content:flex-end}
+.discover-go-field .btn{width:100%}
 .discover-status-row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:12px}
 .discover-status-row p{margin:0}
 .cc-note{text-align:left}
@@ -439,9 +441,9 @@ body.job-active .action-bar{display:none}
 .discover-text{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;margin:0;padding:10px 12px;background:#0b0d12;border:1px solid #ffffff12;border-radius:10px;font:inherit;font-size:.84rem;color:#d5d9e2;max-height:200px;overflow:auto}
 .discover-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:auto;padding-top:6px}
 .discover-actions .btn{display:inline-flex;align-items:center;justify-content:center}
-@media(max-width:900px){.discover-controls{grid-template-columns:repeat(2,minmax(0,1fr))}.discover-query{grid-column:1/-1}}
+@media(max-width:900px){.discover-controls{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:760px){.discover-results{grid-template-columns:1fr}}
-@media(max-width:520px){.discover-controls{grid-template-columns:1fr}.discover-go-field label{display:none}.discover-go-field .btn{width:100%}}
+@media(max-width:520px){.discover-controls{grid-template-columns:1fr}.discover-query,.discover-go-field{grid-column:auto}}
 
 /* ---------- top-level categories: Make Your Clips / Find CC Videos ---------- */
 .category-tabs{display:flex;justify-content:center;gap:8px;max-width:640px;margin:28px auto 0;padding:6px;background:var(--card);border:1px solid #ffffff14;border-radius:16px;box-shadow:0 14px 34px #0005}
@@ -464,7 +466,6 @@ body.category-cc .action-bar{display:none}
 #discover .section-sub{max-width:780px}
 .rising-help{margin:12px 0 0;line-height:1.55}
 .rising-help strong{color:#fff}
-.discover-controls{grid-template-columns:minmax(220px,1.8fr) repeat(4,minmax(150px,1fr)) auto}
 .discover-badge.discover-rise{top:8px;bottom:auto;left:8px;background:#0f7f75e6;color:#eafffb}
 .discover-thumb .discover-views{bottom:8px}
 .discover-metrics{margin:0;color:#cfd6e4;font-size:.82rem;overflow-wrap:anywhere}
@@ -589,9 +590,8 @@ body.category-cc .action-bar{display:none}
 .auto-edit-col .text-input,.auto-edit-col textarea,.auto-edit-col input[type=text],.auto-edit-col select{width:100%;box-sizing:border-box;margin-top:4px}
 #auto-credit{margin:12px 0 0;overflow-wrap:anywhere}
 @media(max-width:760px){.auto-review-grid{grid-template-columns:1fr}#auto-preview-video{max-width:100%;max-height:420px;width:auto;margin:0 auto}}
-@media(max-width:1100px){.discover-controls{grid-template-columns:repeat(3,minmax(0,1fr))}.discover-query{grid-column:1/-1}}
-@media(max-width:900px){.views-grid{grid-template-columns:1fr}.discover-controls{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media(max-width:520px){.discover-controls{grid-template-columns:1fr}.orig-pillars{grid-template-columns:1fr}.views-card{padding:16px}.hook{flex-direction:column}.hook .btn{width:100%}}
+@media(max-width:900px){.views-grid{grid-template-columns:1fr}}
+@media(max-width:520px){.orig-pillars{grid-template-columns:1fr}.views-card{padding:16px}.hook{flex-direction:column}.hook .btn{width:100%}}
 .mon-next{background:var(--card2);border:1px dashed #ffd98a66;border-radius:12px;padding:8px 12px;font-size:.85rem;color:#ffe9bd}
 .mon-next-line{margin:0}
 .mon-goal.milestone{border-style:dashed}

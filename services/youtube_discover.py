@@ -334,8 +334,10 @@ def search(query="", min_views=100_000, window="90d", duration="any", max_result
     """Find Creative Commons source videos and score them as rising clips.
 
     Ranking is by rising score (views/hour, views relative to channel size and
-    freshness) unless ``sort="views"`` is passed. Each card also carries three
-    hooks and rising metrics. Results are cached briefly to protect quota.
+    freshness) unless ``sort="views"`` is passed. Each card carries rising
+    metrics, a heuristic risk check and a suggested caption/description. Hooks
+    are only added when transcript or frame evidence is available. Results are
+    cached briefly to protect quota.
     """
     q, min_views, window, duration, max_results, sort = _clean_params(
         query, min_views, window, duration, max_results, sort)

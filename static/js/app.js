@@ -603,7 +603,7 @@
       discoverMsg(err.message, true);
     } finally {
       state.discover.busy = false;
-      go.disabled = !state.discover.ready; go.textContent = "Find CC videos";
+      go.disabled = !state.discover.ready; go.textContent = "Find rising CC videos";
     }
   }
   function useDiscoverSource(item) {
@@ -730,7 +730,7 @@
       const card = el("div", "mon-goal" + (g.met ? " met" : "") + (g.milestone ? " milestone" : ""));
       const top = el("div", "mon-goal-top");
       top.append(el("span", "", g.label));
-      if (g.milestone) top.append(el("span", "mon-goal-tag", g.label.includes("500") ? "early tier" : "nearer goal"));
+      if (g.milestone) top.append(el("span", "mon-goal-tag", g.tag || (Number(g.target) >= 500 ? "early tier" : "nearer goal")));
       let cur = "Unavailable";
       if (g.available && g.current != null) {
         const show = (x) => g.key === "watch_hours" ? Number(x).toLocaleString(undefined, { maximumFractionDigits: 1 }) : compactNum(x);
@@ -780,11 +780,19 @@
     // Turn the goal date into a daily target: how many to go per day to hit it.
     const daily = $("mon-daily");
     if (daily) { daily.replaceChildren(); daily.hidden = true; }
-    if (d.goal_days_left && d.goal_days_left > 0) {
+    if (Number(d.days_left) > 0) {
+      // The first unmet goal (nearer milestones first) keeps the daily target concrete.
       const gap = (d.goals || []).find(x => x.available && !x.met && typeof x.needed === "number" && x.needed > 0);
       if (gap) {
-        const perDay = Math.max(1, Math.ceil(gap.needed / d.goal_days_left));
-        if (daily) { daily.append(el("p", "", `You need ~${perDay} to go a day to hit this.`)); daily.hidden = false; }
+        const perDay = Math.max(1, Math.ceil(gap.needed / Number(d.days_left)));
+        const isSubs = gap.key === "subscribers" || String(gap.key).startsWith("subs_");
+        const unit = isSubs ? "subscribers" : (gap.key === "watch_hours" ? "watch hours" : "Shorts views");
+        const amount = gap.key === "watch_hours" ? perDay.toLocaleString() : compactNum(perDay);
+        const target = isSubs ? `${compactNum(gap.target)} subscribers` : String(gap.label || "").replace(/\s*\(.*?\)\s*/g, "").trim().toLowerCase();
+        if (daily) {
+          daily.append(el("p", "", `Daily pace for your next goal: about ${amount} more ${unit} a day to reach ${target} by your goal date.`));
+          daily.hidden = false;
+        }
       }
     }
     $("mon-formats-title").textContent = d.formats_title || "Which formats bring in the most subscribers";
@@ -815,7 +823,8 @@
       const d = await res.json();
       if (!d.ok) throw new Error(d.error || "Could not save the goal date.");
       if (d.monetisation) { state.views.mon = d.monetisation; renderMonetisation(d.monetisation); }
-      viewsMsg("mon-msg", d.goal_date ? "Goal date saved." : "Goal date cleared.", false);
+      const note = (d.goal_date ? "Goal date saved." : "Goal date cleared.") + (d.monetisation_error ? " " + d.monetisation_error : "");
+      viewsMsg("mon-msg", note, !!d.monetisation_error);
     } catch (err) { viewsMsg("mon-msg", err.message, true); }
   }
 
@@ -930,14 +939,6 @@
   }
 
   // ----- Commentary studio
-  function studioHooks() {
-    const st = state.views.studio;
-    const box = $("studio-hooks");
-    if (!st || !st.hooks || !st.hooks.length) { box.hidden = true; box.replaceChildren(); return; }
-    box.replaceChildren();
-    box.append(el("span", "discover-hooks-label", "Hooks for the first 2 seconds — say or show one before anything else"));
-    const list = el("div", "hook-list"); hookRows(st.hooks, list); box.append(list); box.hidden = false;
-  }
   function renderStudioScript() {
     const st = state.views.studio, script = state.views.script, wrap = $("studio-script-wrap"), ol = $("studio-script");
     if (!st || !script || !Array.isArray(script.sections)) { wrap.hidden = true; return; }
@@ -961,8 +962,7 @@
       title.textContent = st.title || "Untitled video";
       meta.textContent = [st.channel ? "by " + st.channel : "", st.license === "creativeCommon" ? "Creative Commons source" : ""].filter(Boolean).join(" · ");
     }
-    $("studio-hooks").hidden = !st;
-    $("studio-script-wrap").hidden = true;
+    if (!st) { const hb = $("studio-hooks"); hb.hidden = true; hb.replaceChildren(); }
     $("studio-record").hidden = !st;
     if ($("auto-box")) $("auto-box").hidden = !st;
     if (!st) { $("studio-recordings").replaceChildren(); renderAuto(); return; }
@@ -1033,8 +1033,9 @@
   }
   function renderStudioHooks() {
     const st = state.views.studio;
-    if (!st || !st.hooks || !st.hooks.length) return;
-    const box = $("studio-hooks"); box.replaceChildren();
+    const box = $("studio-hooks");
+    if (!st || !st.hooks || !st.hooks.length) { box.hidden = true; box.replaceChildren(); return; }
+    box.replaceChildren();
     box.append(el("span", "discover-hooks-label", "Hooks for the first 2 seconds — say or show one before anything else"));
     const list = el("div", "hook-list"); hookRows(st.hooks, list); box.append(list); box.hidden = false;
   }
@@ -1046,7 +1047,7 @@
     state.views.recordings = []; state.views.script = null;
     stopAutoPoll(); state.views.auto = null; state.views.autoSync = "";
     state.views.autoShowVoice = false; state.views.autoScriptDirty = false; state.views.autoMetaDirty = false;
-    renderStudioHeader(); renderStudioHooks(); renderStudioRecordings(); renderAuto();
+    renderStudioHeader(); renderStudioHooks(); renderStudioScript(); renderStudioRecordings(); renderAuto();
     loadStudio();
   }
   function studioUseCurrent() {
@@ -1404,8 +1405,11 @@
 
     const hooksBox = $("auto-hooks");
     hooksBox.replaceChildren();
-    if (Array.isArray(d.hooks) && d.hooks.length) { hookRows(d.hooks, hooksBox); hooksBox.hidden = false; }
+    const hasHooks = Array.isArray(d.hooks) && d.hooks.length > 0;
+    if (hasHooks) { hookRows(d.hooks, hooksBox); hooksBox.hidden = false; }
     else { hooksBox.hidden = true; }
+    const hooksLabel = $("auto-hooks-label");
+    if (hooksLabel) hooksLabel.hidden = !hasHooks;
 
     const scriptTa = $("auto-script");
     if (d.script && changed && !v.autoScriptDirty && scriptTa.value !== (d.script.text || "")) scriptTa.value = d.script.text || "";
@@ -3917,7 +3921,9 @@
     // Views Engine: monetisation tracker, series builder, commentary studio
     if ($("mon-refresh")) $("mon-refresh").addEventListener("click", () => loadMonetisation(true));
     if ($("mon-goal-save")) $("mon-goal-save").addEventListener("click", saveMonetisationGoal);
-    if ($("series-select")) $("series-select").addEventListener("change", () => { fillSeriesForm(currentSeries()); viewsMsg("series-msg", ""); });
+    if ($("series-select")) $("series-select").addEventListener("change", () => {
+      fillSeriesForm(currentSeries()); $("series-out").hidden = true; $("series-out").replaceChildren(); viewsMsg("series-msg", "");
+    });
     if ($("series-save")) $("series-save").addEventListener("click", saveSeries);
     if ($("series-build")) $("series-build").addEventListener("click", buildSeriesEpisode);
     if ($("series-delete")) $("series-delete").addEventListener("click", deleteSeries);

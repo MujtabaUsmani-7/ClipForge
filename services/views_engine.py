@@ -393,7 +393,7 @@ def list_series():
 
 
 def save_series(data):
-    data = data or {}
+    data = data if isinstance(data, dict) else {}
     with _STORE_LOCK:
         store = _read_store()
         sid = _clean(data.get("id"), 16)
@@ -446,7 +446,7 @@ def _hashtags_for(series, topic):
 
 def build_episode(sid, data):
     """Use the series' format for the next numbered episode and advance the counter."""
-    data = data or {}
+    data = data if isinstance(data, dict) else {}
     with _STORE_LOCK:
         store = _read_store()
         series = next((s for s in store["series"] if s["id"] == sid), None)
@@ -471,8 +471,7 @@ def build_episode(sid, data):
                 "license": "creativeCommon" if (attr or {}).get("license") == "creativeCommon" or data.get("license") == "creativeCommon" else "",
             }
             description = build_description(cleaned_attr, hook=hook)
-            credit_line = f"Part {part} of {series['name']}" + (f" — a series about {series['niche']}." if series.get("niche") else ".")
-            description = description.replace(creator + ".", creator + ".", 1)
+            credit_line = f"Part {part} of {series['name']}" + (f" - a series about {series['niche']}." if series.get("niche") else ".")
             description = description.rstrip() + "\n\n" + credit_line + "\n"
         else:
             description = (f"{title}\n\n"
@@ -519,11 +518,14 @@ def score_originality(upload_id, data, upload_meta=None, commentary_info=None):
         commentary_info = commentary.active_for(upload_id, upload_meta)
 
     # 1) Voice / face: a real recording saved by the Commentary studio.
-    if commentary_info:
+    # Server-generated AI voiceovers (auto_create TTS) are never the user's own voice.
+    if commentary_info and not commentary_info.get("generated"):
         kind = commentary_info.get("kind") or "voice"
         voice_pts = 25
         voice_detail = (f"Facecam reaction saved ({commentary_info.get('filename')})" if kind == "face"
                         else f"Voiceover saved ({commentary_info.get('filename')})")
+    elif commentary_info:
+        voice_pts, voice_detail = 0, "AI/generated voiceover is not counted as your own voice. Record your own instead."
     else:
         voice_pts, voice_detail = 0, "No commentary recording found for this source."
 
@@ -560,6 +562,9 @@ def score_originality(upload_id, data, upload_meta=None, commentary_info=None):
     if extras.get("own_text"):
         text_pts += 10
         text_bits.append("on-screen text / script")
+    if extras.get("rewritten_script"):
+        text_pts = max(text_pts, 25)
+        text_bits.append("rewritten commentary script")
     series_used = bool(_clean(data.get("series_id"), 16)) or bool(extras.get("series"))
     if series_used:
         text_pts += 10
@@ -590,7 +595,7 @@ def score_originality(upload_id, data, upload_meta=None, commentary_info=None):
     return {
         "ok": True, "score": total, "max": 100, "threshold": ORIGINALITY_THRESHOLD,
         "pass": passed, "required": required, "status": status, "message": message,
-        "commandary": None,
+        "commentary": commentary_info or None,
         "voice_recording": ({"kind": commentary_info.get("kind"), "filename": commentary_info.get("filename"),
                              "key": commentary_info.get("key")} if commentary_info else None),
         "pillars": [
@@ -617,8 +622,8 @@ NEW_APPLICANT_FROM = _dt.date(2027, 2, 1)
 # Nearer subscriber milestones shown before the 1,000-subscriber goal so progress
 # feels reachable (16 subs, 8.8K views is a long way from 1,000).
 MON_MILESTONES = [
-    (100, "next: 100 subscribers"),
-    (500, "500-subscriber early tier — fan funding, not ad money yet"),
+    (100, "100 subscribers", "nearer goal"),
+    (500, "500-subscriber early tier — fan funding, not ad money yet", "early tier"),
 ]
 _MON_CACHE = {}
 _MON_LOCK = threading.Lock()
@@ -743,7 +748,12 @@ def _fetch_monetisation_data():
                 "message": "Connect your YouTube channel in Settings → YouTube to track subscribers, views and formats."}
     scopes = st.get("scopes") or []
     has_analytics = ANALYTICS_SCOPE in scopes
-    channel, videos = _channel_and_uploads()
+    try:
+        channel, videos = _channel_and_uploads()
+    except youtube_auth.YouTubeError as exc:
+        return {"ready": False, "message": str(exc)}
+    except Exception as exc:                          # never turn a tracker page into a 500
+        return {"ready": False, "message": f"Could not read your channel data right now: {str(exc)[:160]}"}
     by_id = {v["id"]: v for v in videos}
     today = _today()
     analytics_rows = None
@@ -785,13 +795,13 @@ def _fetch_monetisation_data():
     goals = []
     # Nearer subscriber milestones first, so a small channel sees reachable next steps
     # before the 1,000-subscriber Partner threshold.
-    for milestone, milestone_label in MON_MILESTONES:
+    for milestone, milestone_label, milestone_tag in MON_MILESTONES:
         goals.append({
             "key": f"subs_{milestone}", "label": milestone_label, "current": subs,
             "target": milestone,
             "needed": (max(0, milestone - subs) if subs is not None else None),
             "met": (subs is not None and subs >= milestone), "available": subs is not None,
-            "milestone": True,
+            "milestone": True, "tag": milestone_tag,
             "note": ("Subscriber count is hidden by YouTube." if subs is None
                      else ("Reached ✓" if subs >= milestone else f"{max(0, milestone - subs)} more subscribers")),
         })
@@ -958,7 +968,7 @@ def _fetch_monetisation_data():
     else:
         eligibility_note = ("You meet the subscriber and estimated Shorts targets, but reconnect YouTube with analytics "
                             "access to confirm public watch hours.")
-    next_milestone = next(({"target": g["target"], "needed": g["needed"], "label": g["label"]}
+    next_milestone = next(({"target": g["target"], "needed": g["needed"], "label": g["label"], "tag": g.get("tag", "")}
                            for g in goals if g.get("milestone") and not g["met"]), None)
     bar_info = {
         "key": "new_applicant" if new_bar else "standard",

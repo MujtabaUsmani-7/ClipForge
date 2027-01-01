@@ -618,6 +618,10 @@ def main():
             cmp_ok = ve.score_originality(uid, {**base, "extras": {"comparison": True, "comparison_note": "Compared with the 2024 model that fixed the battery."}}, meta_cc)
             if cmp_ok["score"] != 50 or not cmp_ok["pass"]:
                 raise RuntimeError(f"voice + valid comparison should pass at 50: {cmp_ok['score']}")
+            # AI/generated voiceovers stored by Auto Create are not the user's own voice.
+            ai_voice = ve.score_originality(uid, base, meta_cc, commentary_info={"key": "rrrrrrrrrrr", "filename": "voice_1.m4a", "kind": "voice", "generated": True})
+            if ai_voice["score"] != 0 or ai_voice["pillars"][0]["points"] != 0:
+                raise RuntimeError(f"AI voiceover was counted as the user's own voice: {ai_voice}")
             own_upload = ve.score_originality(uid, base, {})
             if own_upload["required"] or own_upload["score"] != 0:
                 raise RuntimeError("a non-CC upload should score 0 but not be required to pass")
@@ -660,6 +664,10 @@ def main():
             r = client.get("/media/commentary/rrrrrrrrrrr/voice_1700000000001.webm")
             if r.status_code != 200 or r.data != b"fake recording":
                 raise RuntimeError("saved commentary recording is not served")
+            (cdir / "voice_1700000000002.m4a").write_bytes(b"fake m4a")
+            r = client.get("/media/commentary/rrrrrrrrrrr/voice_1700000000002.m4a")
+            if r.status_code != 200 or r.mimetype != "audio/mp4":
+                raise RuntimeError(f".m4a recording served with the wrong type: {r.status_code} {r.mimetype}")
             if client.get("/media/commentary/rrrrrrrrrrr/..%2Fmeta.json").status_code != 404:
                 raise RuntimeError("commentary media route allowed path traversal")
             r = client.get("/api/commentary/rrrrrrrrrrr")
@@ -792,6 +800,24 @@ def main():
             r = client.post("/api/monetisation/goal", json={"goal_date": "tomorrow"})
             if r.status_code != 400:
                 raise RuntimeError("an invalid goal date was accepted by the API")
+            # A YouTube API failure must degrade the tracker (never HTTP 500) and the
+            # goal date must still report success.
+            youtube_auth.api_get = lambda resource, params: (_ for _ in ()).throw(
+                youtube_auth.YouTubeError("simulated API failure"))
+            ve.clear_monetisation_cache()
+            ve._MON_CACHE.clear()
+            r = client.get("/api/monetisation")
+            d = r.get_json()
+            if r.status_code != 200 or not d.get("ok") or d.get("ready") is not False or "simulated" not in d.get("message", ""):
+                raise RuntimeError(f"monetisation error was not degraded cleanly: {r.status_code} {d}")
+            r = client.post("/api/monetisation/goal", json={"goal_date": "2026-02-01"})
+            d = r.get_json()
+            if r.status_code != 200 or not d.get("ok") or d.get("goal_date") != "2026-02-01" or d.get("monetisation", {}).get("ready") is not False:
+                raise RuntimeError(f"goal save with a broken tracker failed: {r.status_code} {d}")
+            # Non-object JSON bodies must be rejected cleanly, not crash with a 500.
+            r = client.post("/api/series", json=[1, 2])
+            if r.status_code == 500:
+                raise RuntimeError("a JSON array crashed /api/series")
             return "rising rank, hooks, script, series numbering, originality gate, commentary storage, tracker math OK"
         finally:
             config.VIEWS_DIR, config.UPLOAD_DIR, config.OUTPUT_DIR, config.WORK_DIR = saved_dirs
@@ -986,6 +1012,8 @@ def main():
                     raise RuntimeError(f"metadata description is missing {needle!r}")
             if not s["can_approve"]:
                 raise RuntimeError("a finished preview + metadata should be approvable")
+            if ac._originality(ac._load(sid))["score"] != 0:
+                raise RuntimeError("generated template + TTS earned originality points without user work")
             if s.get("contribution_ok"):
                 raise RuntimeError("template draft + TTS alone should not count as a user contribution")
             # Publishing is blocked until Approve, and template+TTS alone is blocked.
@@ -1000,6 +1028,12 @@ def main():
             except ac.AutoCreateError as exc:
                 if "own contribution" not in str(exc).lower() and "template" not in str(exc).lower():
                     raise RuntimeError(f"approve block message is unclear: {exc}")
+            # Re-submitting unchanged text or an opinion already in the template is not a contribution.
+            before = ac.get_session(sid)
+            same = ac.update_script(sid, {"script": before["script"]["text"],
+                                          "opinion": before["script"]["text"].split()[1]})
+            if same["contribution_ok"] or same["revision"] != before["revision"]:
+                raise RuntimeError("unchanged script / already-present opinion counted as a contribution")
             # Add own opinion (user contribution) -> must regenerate voice/preview.
             s2 = ac.update_script(sid, {"script": s["script"]["text"], "opinion": "I think the still frame is the strongest part."})
             if s2["approved"] or "still frame is the strongest part" not in s2["script"]["text"]:

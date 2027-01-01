@@ -415,7 +415,6 @@
             </select>
           </div>
           <div class="field discover-go-field">
-            <label for="discover-go">&nbsp;</label>
             <button id="discover-go" class="btn primary" type="button">Find rising CC videos</button>
           </div>
         </div>
@@ -423,7 +422,7 @@
           <p id="discover-status" class="muted small" role="status">Checking whether YouTube search is available…</p>
           <button id="discover-settings" class="btn small" type="button" hidden>Open YouTube settings</button>
         </div>
-        <p class="muted small rising-help"><strong>Rising now</strong> ranks by views per hour, views relative to the channel’s subscriber count, and freshness — so a new clip from a small channel can beat an old video with millions of views. Every card includes three opening lines for the first two seconds.</p>
+        <p class="muted small rising-help"><strong>Rising now</strong> ranks by views per hour, views relative to the channel’s subscriber count, and freshness — so a new clip from a small channel can beat an old video with millions of views. Each card shows a risk check plus a suggested caption and description. Opening lines for the first two seconds are only generated when ClipForge has real transcript or frame detail — never from the title alone.</p>
         <div class="note cc-note">
           <strong>What “Creative Commons” means here:</strong> YouTube’s official API reports the video’s licence as Creative Commons. That is <em>not</em> the same as copyright-free: most Creative Commons videos still require credit and a link to the original, the uploader can change the licence at any time, and music, clips or logos inside the video may have separate terms. Check the video page and licence before you publish.
         </div>
@@ -519,7 +518,7 @@
               </div>
               <button id="auto-start" class="btn small primary" type="button">Auto Create</button>
             </div>
-            <p class="muted small">Turns the selected Creative Commons video (or your current source) and your uploaded file into a ready-to-review commentary clip: transcript + key frames → 3 hooks and a 20–40 second script → AI voice or your own recording → voice mixed over lowered original audio with word-timed captions → title, description and CC BY credit. Nothing is published until you press <strong>Approve</strong>, and a failed step can be retried on its own.</p>
+            <p class="muted small">Turns the video selected in the Commentary studio and your uploaded file into a ready-to-review commentary clip: transcript + key frames → a 20–40 second script (plus three opening lines when there is enough transcript or frame detail) → AI voice or your own recording → voice mixed over lowered original audio with word-timed captions → title, description and CC BY credit. Nothing is published until you press <strong>Approve</strong>, and a failed step can be retried on its own.</p>
             <p id="auto-msg" class="msg" role="status" hidden></p>
             <div id="auto-progress" hidden>
               <div class="auto-top"><strong id="auto-title"></strong><span id="auto-status" class="muted small"></span></div>
@@ -556,7 +555,7 @@
                   <p id="auto-preview-note" class="muted small"></p>
                 </div>
                 <div class="auto-edit-col">
-                  <span class="discover-hooks-label">3 hooks for the first two seconds — pick one to open your clip</span>
+                  <span class="discover-hooks-label" id="auto-hooks-label">Opening lines for the first two seconds — pick one to open your clip</span>
                   <div id="auto-hooks" class="hook-list"></div>
                   <label for="auto-script">Commentary script (20–40 seconds, grounded in transcript + frames)</label>
                   <textarea id="auto-script" rows="7" maxlength="5000"></textarea>

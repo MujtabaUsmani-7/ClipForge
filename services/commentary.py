@@ -199,11 +199,12 @@ def save_recording(key: str, kind: str, file_storage) -> dict:
         return _public(key, meta)
 
 
-def save_generated(key: str, kind: str, src_path, mime: str = "") -> dict:
+def save_generated(key: str, kind: str, src_path, mime: str = "", generated: bool = True) -> dict:
     """Store a server-side produced voiceover (AI TTS or an Auto Create take).
 
     The file is copied into the normal recordings folder and made active, so the
     originality meter's server-side voice check and normal renders see it too.
+    ``generated=False`` marks the user's own recorded take (not AI speech).
     """
     if kind not in KINDS:
         raise CommentaryError("Choose voiceover or facecam.")
@@ -248,7 +249,7 @@ def save_generated(key: str, kind: str, src_path, mime: str = "") -> dict:
         meta = _read_meta(key)
         rec = {"filename": final_name, "kind": kind, "size_bytes": final.stat().st_size,
                "duration": info["duration"], "mime": mime or ("audio/mp4" if ext == "m4a" else f"audio/{ext}"),
-               "created_at": time.time()}
+               "generated": bool(generated), "created_at": time.time()}
         meta["recordings"].append(rec)
         while len(meta["recordings"]) > MAX_RECORDINGS_PER_KEY:
             old = meta["recordings"].pop(0)
@@ -319,7 +320,8 @@ def active_for(upload_id: str, upload_meta=None):
             path = file_path(key, name)
             if rec and path:
                 return {"key": key, "filename": name, "kind": rec.get("kind") or "voice",
-                        "duration": rec.get("duration") or 0, "path": str(path)}
+                        "duration": rec.get("duration") or 0, "path": str(path),
+                        "generated": bool(rec.get("generated"))}
         except (OSError, CommentaryError):
             continue
     return None

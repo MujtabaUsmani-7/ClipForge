@@ -634,6 +634,12 @@ def list_tts_voices(force: bool = False) -> list:
         return list(voices)
 
 
+def tts_unavailable_message() -> str:
+    """One clear message for every place that reports missing speech voices."""
+    return ("No AI text-to-speech voices are available. Configure a cloud TTS provider "
+            "(CLIPFORGE_TTS_BASE_URL/CLIPFORGE_TTS_API_KEY), or record your own voice instead.")
+
+
 def _speech_chunks(text: str, max_chars: int = 220) -> list:
     text = re.sub(r"\s+", " ", str(text or "")).strip()
     if not text:
@@ -1018,7 +1024,7 @@ def _step_voice(sid: str) -> str:
         voices = list_tts_voices()
         names = [v["name"] for v in voices]
         if not names:
-            raise AutoCreateError("No AI text-to-speech voices are available. Configure a cloud TTS provider (CLIPFORGE_TTS_BASE_URL/CLIPFORGE_TTS_API_KEY), or record your own voice instead.")
+            raise AutoCreateError(tts_unavailable_message())
         if not voice_name:
             voice_name = names[0]
         if voice_name not in names:
@@ -1088,7 +1094,7 @@ def _step_voice(sid: str) -> str:
         _set_step(sid, "voice", progress=0.88, detail="Storing the voiceover…")
         m4a = folder / "voice.m4a"
         _convert_m4a(wav, m4a)
-        state = commentary.save_generated(session["key"], "voice", m4a, "audio/mp4")
+        state = commentary.save_generated(session["key"], "voice", m4a, "audio/mp4", generated=False)
         current = _load(sid)
         voice = {"mode": "recorded", "voice_name": "My recording", "source": "recorded", "path": str(wav),
                  "duration": round(duration, 2), "words": words, "word_count": len(words),
@@ -1252,7 +1258,8 @@ def _step_metadata(sid: str) -> str:
     default_desc = attribution.build_description(attr, start_seconds=None, hook="")
     try:
         description = attribution.build_description(
-            attr, start_seconds=(session.get("analysis") or {}).get("clip_start"), hook=title[:-9].strip() if title.endswith(" #shorts") else title)
+            attr, start_seconds=(session.get("analysis") or {}).get("clip_start"),
+            hook=title.removesuffix(" #shorts").strip())
     except Exception:
         description = default_desc
     problem = _valid_description(description, creator, license_value)
@@ -1264,6 +1271,7 @@ def _step_metadata(sid: str) -> str:
     if license_value == "creativeCommon":
         credit += " — Creative Commons Attribution (CC BY); the licence can change or be removed by the uploader."
     metadata = {"title": title[:100], "description": description[:4900], "credit": credit,
+                "generated_title": title[:100], "generated_description": description[:4900],
                 "default_title": session.get("source_title") or "", "auto_description": default_desc,
                 "creator": creator, "source_url": source_url, "license": license_value,
                 "generated_at": _now()}
@@ -1380,6 +1388,29 @@ def _can_approve(session: dict) -> bool:
     return True
 
 
+def _recover_stale(session: dict) -> dict:
+    """Mark an interrupted 'running' step retryable after a server restart (read paths only)."""
+    sid = session.get("id") or ""
+    if sid in _ACTIVE:
+        return session
+    steps = session.get("steps") or {}
+    if not any((s or {}).get("status") == "running" for s in steps.values()):
+        return session
+
+    def recover(s):
+        if sid in _ACTIVE:
+            return
+        for s2 in (s.get("steps") or {}).values():
+            if s2.get("status") == "running":
+                s2.update({"status": "failed", "error": "The server stopped while this step was running. Press Retry.",
+                           "detail": "Interrupted — press Retry."})
+
+    try:
+        return _mutate(sid, recover)
+    except AutoCreateError:
+        return session
+
+
 def public_session(session: dict) -> dict:
     sid = session["id"]
     steps = _step_list(session)
@@ -1388,18 +1419,6 @@ def public_session(session: dict) -> dict:
     rev = int(session.get("revision") or 0)
     approved = bool(session.get("approved")) and int(session.get("approved_revision", -1)) == rev
     stale = bool(preview and int(preview.get("revision", -1)) != rev)
-    if any(s.get("status") == "running" for s in steps) and sid not in _ACTIVE:
-        # The server restarted while this step was running: make it retryable.
-        def recover(s):
-            for s2 in s.get("steps", {}).values():
-                if s2.get("status") == "running":
-                    s2.update({"status": "failed", "error": "The server stopped while this step was running. Press Retry.",
-                               "detail": "Interrupted — press Retry."})
-        try:
-            session = _mutate(sid, recover)
-            steps = _step_list(session)
-        except AutoCreateError:
-            pass
     return {
         "ok": True, "id": sid, "key": session.get("key"), "upload_id": session.get("upload_id"),
         "source_title": session.get("source_title") or "", "creator": session.get("creator") or "",
@@ -1470,7 +1489,7 @@ def create_session(data: dict) -> dict:
 
 
 def get_session(sid: str) -> dict:
-    session = _load(sid)
+    session = _recover_stale(_load(sid))
     return public_session(session)
 
 
@@ -1496,7 +1515,7 @@ def latest_session(key: str, upload_id: str = "") -> dict | None:
             continue
         if best is None or float(data.get("updated_at") or 0) > float(best.get("updated_at") or 0):
             best = data
-    return public_session(best) if best else None
+    return public_session(_recover_stale(best)) if best else None
 
 
 def retry_step(sid: str, step: str) -> dict:
@@ -1535,15 +1554,19 @@ def update_script(sid: str, data: dict) -> dict:
         if len(text) > MAX_SCRIPT_CHARS:
             raise AutoCreateError(f"The script is too long (maximum {MAX_SCRIPT_CHARS} characters).")
         opinion = str(data.get("opinion") or "").strip()
+        opinion_added = False
         if opinion:
             if len(opinion) > MAX_OPINION_CHARS:
                 raise AutoCreateError(f"Keep your added opinion under {MAX_OPINION_CHARS} characters.")
             if opinion.lower() not in text.lower():
                 extra = opinion if opinion[-1:] in ".!?" else opinion + "."
                 text = (text.rstrip() + " " + extra).strip()
-        if opinion:
-            session["opinion_text"] = opinion
+                opinion_added = True
         if text != old:
+            # Only a real change counts as the user's contribution; re-submitting
+            # text (or an opinion already in the template) must not flip the gate.
+            if opinion_added:
+                session["opinion_text"] = opinion
             script.update({"text": text, "word_count": _word_count(text), "est_seconds": _estimate_seconds(text),
                            "updated_at": _now()})
             session["script"] = script
@@ -1556,10 +1579,6 @@ def update_script(sid: str, data: dict) -> dict:
                 steps["voice"]["detail"] = "Script changed — regenerate the voice."
             if (steps.get("render") or {}).get("status") == "done":
                 steps["render"]["detail"] = "Script changed — regenerate the preview."
-            _write(session)
-        elif opinion:
-            # Opinion recorded even if text ended up identical (already contained) — still counts.
-            session["script_edited"] = True
             _write(session)
         return public_session(session)
 
@@ -1582,7 +1601,7 @@ def request_voice(sid: str, data: dict) -> dict:
             voices = list_tts_voices()
             names = [v["name"] for v in voices]
             if not names:
-                raise AutoCreateError("No Windows speech voices were found. Record your own voice instead.")
+                raise AutoCreateError(tts_unavailable_message())
             voice_name = str(data.get("voice") or names[0]).strip()
             if voice_name not in names:
                 raise AutoCreateError("That AI voice is not installed. Pick one from the list.")
@@ -1704,22 +1723,26 @@ def _originality(session: dict) -> dict:
     meta = session.get("metadata") or {}
     voice = session.get("voice") or {}
     own_voice = voice.get("mode") == "recorded"
-    opinion = bool(str(session.get("opinion_text") or "").strip())
+    opinion = str(session.get("opinion_text") or "").strip()
     script_edited = bool(session.get("script_edited"))
     has_own_text = bool(script_edited or opinion)
     # Only a real recorded voice counts as "your voice/face" for originality.
     # An AI TTS voiceover is not the user's own voice.
     commentary_info = commentary.active_for(session.get("upload_id") or "", {"source_video_id": session.get("key") or ""}) if own_voice else {}
+    # Generated metadata is the baseline, not user text: only real edits by the
+    # user (or a rewritten script / written opinion) earn originality points.
+    generated_title = meta.get("generated_title") or meta.get("title") or ""
+    generated_desc = meta.get("generated_description") or meta.get("description") or ""
     data = {
         "upload_id": session.get("upload_id") or "", "key": session.get("key") or "",
         "license": session.get("license") or "", "title": meta.get("title") or "",
-        "default_title": meta.get("default_title") or session.get("source_title") or "",
-        "description": meta.get("description") or "", "auto_description": meta.get("auto_description") or "",
+        "default_title": generated_title,
+        "description": meta.get("description") or "", "auto_description": generated_desc,
         "series_id": "",
-        "camera": {"mode": "fixed", "zoom": 1.0, "cx": 0.5, "cy": 0.5},
-        "extras": {"own_text": has_own_text, "own_edits": False, "series": False,
-                   "comparison": has_own_text,
-                   "comparison_note": "Edited the commentary script or added a personal opinion." if has_own_text else ""},
+        "camera": {"mode": "track", "zoom": 1.0, "cx": 0.5, "cy": 0.5},
+        "extras": {"own_text": has_own_text, "rewritten_script": script_edited,
+                   "own_edits": False, "series": False,
+                   "comparison": bool(opinion), "comparison_note": opinion},
     }
     upload_meta = {"license": session.get("license") or "", "source_video_id": session.get("key") or ""}
     return views_engine.score_originality(session.get("upload_id") or "", data, upload_meta, commentary_info=commentary_info)
@@ -1738,7 +1761,7 @@ def approve(sid: str) -> dict:
         score = _originality(session)
         if score.get("required") and not score.get("pass"):
             raise AutoCreateError("Originality check: " + score.get("message", "score is below 50.") +
-                                  " Keep the generated title and description, and regenerate the preview.")
+                                  " Add your own opinion, record your own voice, or make more of your own edits, then regenerate the voice and preview.")
         session["approved"] = True
         session["approved_at"] = _now()
         session["approved_revision"] = int(session.get("revision") or 0)

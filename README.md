@@ -306,9 +306,10 @@ All six tools live in the **Views Engine** category, next to the CC finder.
   by raw views. If channel sizes cannot be read (hidden subscriber count or a quota error) the
   channel part falls back to a neutral value and the page says so. The score is a heuristic from
   public counts, not YouTube Analytics retention or impressions.
-* **Hook generator** - three opening lines for the first two seconds of each clip: a question, a
-  bold claim, and a "watch what happens at the end" line, each with a one-line delivery tip. They
-  are grounded in transcript/frame evidence when that evidence exists and are hidden when there is not enough information. `/api/views/hooks` returns hooks only when transcript/frame evidence is supplied (it never invents hooks from the raw title).
+* **Hook generator** - up to three opening lines for the first two seconds of a clip (a question, a
+  bold claim, and a "watch what happens at the end" line), each with a one-line delivery tip. They
+  are grounded in transcript/frame evidence and are hidden when there is not enough information.
+  `/api/views/hooks` returns hooks only when transcript/frame evidence is supplied (it never invents hooks from the raw title), and Creative Commons search cards do not invent them either.
 * **Commentary studio** - pick a video and the studio shows a suggested five-part, ~30 second
   script (hook, setup, your take, payoff, call to action) to rewrite in your own words, then records
   a voiceover (microphone) or facecam reaction (camera + microphone) with the browser's
@@ -330,8 +331,9 @@ All six tools live in the **Views Engine** category, next to the CC finder.
      otherwise a deterministic local template quotes the transcript and reports the frame
      observations. The structure (question / claim / watch opening and block order) is chosen from a
      hash of the video and title, so it varies between videos.
-  3. **Voice** - offer two options: AI text-to-speech using the installed Windows speech voices
-     (generated sentence by sentence, with word timings), or record your own take in the browser.
+  3. **Voice** - offer two options: AI text-to-speech (a configured cloud TTS provider when set,
+     otherwise the installed Windows speech voices; generated sentence by sentence, with word
+     timings), or record your own take in the browser.
      Recorded takes are aligned with Whisper word timestamps when the speech model is available,
      otherwise captions follow proportional script timing.
   4. **Render** - mixes the voice over the clip while lowering the original audio (to 25%), pads or
@@ -363,6 +365,7 @@ All six tools live in the **Views Engine** category, next to the CC finder.
   for clips made from a Creative Commons source (own uploads see the score as guidance only):
   * Your voice / face (25): 25 points when a Commentary studio recording exists on the server for
     that source. The browser cannot fake this checkbox - it is read from stored recordings.
+    Server-generated AI voiceovers (Auto Create TTS) are never counted as your own voice.
   * Edits (25): 25 for confirmed extra edits or a manual camera path with two or more keyframes; 15
     for one manual keyframe; 12 for a custom fixed/stacked/zoomed framing; 0 for the automatic crop.
   * Text (25): 10 each for a title changed from the default, a rewritten description, declared
@@ -456,8 +459,8 @@ permission (without it the fallback values are clearly labelled estimates). Comm
 and series settings are stored locally under `views/` and follow the 24-hour cleanup for recordings.
 Auto Create session scratch files follow the same cleanup. Auto Create limits: scripts are
 only as grounded as the transcript and the basic frame observations; the local template is
-formulaic; Windows-only built-in voices are the only TTS option, so on other systems record your own
-voice; TTS word timing is proportional per phrase rather than forced alignment; and no real YouTube
+formulaic; built-in voices rely on Windows speech synthesis, so on other systems configure the cloud
+TTS provider or record your own voice; TTS word timing is proportional per phrase rather than forced alignment; and no real YouTube
 upload, private-data analytics or in-browser microphone flow is exercised by the self-test.
 
 To deploy on a server later, run the Flask app with a production server such as waitress or gunicorn instead of

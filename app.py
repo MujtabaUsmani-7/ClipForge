@@ -216,6 +216,12 @@ def error(message, status=400):
     return jsonify({"ok": False, "error": message}), status
 
 
+def json_body() -> dict:
+    """The request JSON body, but only when it is an object (never a list/scalar)."""
+    data = request.get_json(silent=True)
+    return data if isinstance(data, dict) else {}
+
+
 def job_client_token(data) -> str | None:
     """Optional browser-made request token, used to find a job after a reload."""
     token = data.get("client_token") if isinstance(data, dict) else None
@@ -298,7 +304,7 @@ def system():
 # ------------------------------------------------------------------ YouTube
 @app.route("/api/youtube/parse", methods=["POST"])
 def youtube_parse():
-    data = request.get_json(silent=True) or {}
+    data = json_body()
     try:
         video_id = parse_youtube_url(data.get("url", ""))
     except YouTubeURLError as exc:
@@ -313,7 +319,7 @@ def youtube_fetch_start():
     Only videos the user owns or has permission to clip should be used. The
     permission checkbox is required again here, server-side.
     """
-    data = request.get_json(silent=True) or {}
+    data = json_body()
     try:
         video_id = parse_youtube_url(data.get("url", ""))
     except YouTubeURLError as exc:
@@ -448,7 +454,7 @@ def commentary_upload(key):
 
 @app.route("/api/commentary/<key>/active", methods=["POST"])
 def commentary_active(key):
-    data = request.get_json(silent=True) or {}
+    data = json_body()
     try:
         return jsonify({"ok": True, **commentary.set_active(key, str(data.get("filename") or ""))})
     except commentary.CommentaryError as exc:
@@ -457,7 +463,7 @@ def commentary_active(key):
 
 @app.route("/api/commentary/<key>/delete", methods=["POST"])
 def commentary_delete(key):
-    data = request.get_json(silent=True) or {}
+    data = json_body()
     try:
         return jsonify({"ok": True, **commentary.delete_recording(key, str(data.get("filename") or ""))})
     except commentary.CommentaryError as exc:
@@ -469,7 +475,8 @@ def serve_commentary(key, filename):
     path = commentary.file_path(key, filename)
     if path is None:
         abort(404)
-    mime = "video/mp4" if path.suffix == ".mp4" else ("audio/ogg" if path.suffix == ".ogg" else "video/webm")
+    mime = {".mp4": "video/mp4", ".m4a": "audio/mp4", ".ogg": "audio/ogg",
+            ".webm": "video/webm"}.get(path.suffix.lower(), "application/octet-stream")
     return send_file(path, conditional=True, mimetype=mime)
 
 
@@ -478,7 +485,7 @@ def serve_commentary(key, filename):
 def auto_voices():
     voices = auto_create.list_tts_voices()
     return jsonify({"ok": True, "voices": voices, "available": bool(voices),
-                    "message": "" if voices else "No built-in speech voices were found on this computer. Record your own voice instead."})
+                    "message": "" if voices else auto_create.tts_unavailable_message()})
 
 
 @app.route("/api/auto/latest")
@@ -492,7 +499,7 @@ def auto_latest():
 
 @app.route("/api/auto/create", methods=["POST"])
 def auto_create_start():
-    data = request.get_json(silent=True) or {}
+    data = json_body()
     try:
         return jsonify(auto_create.create_session(data))
     except auto_create.AutoCreateError as exc:
@@ -509,7 +516,7 @@ def auto_get(sid):
 
 @app.route("/api/auto/<sid>/script", methods=["POST"])
 def auto_script(sid):
-    data = request.get_json(silent=True) or {}
+    data = json_body()
     try:
         return jsonify(auto_create.update_script(sid, data))
     except auto_create.AutoCreateError as exc:
@@ -518,7 +525,7 @@ def auto_script(sid):
 
 @app.route("/api/auto/<sid>/metadata", methods=["POST"])
 def auto_metadata(sid):
-    data = request.get_json(silent=True) or {}
+    data = json_body()
     try:
         return jsonify(auto_create.update_metadata(sid, data))
     except auto_create.AutoCreateError as exc:
@@ -527,7 +534,7 @@ def auto_metadata(sid):
 
 @app.route("/api/auto/<sid>/voice", methods=["POST"])
 def auto_voice(sid):
-    data = request.get_json(silent=True) or {}
+    data = json_body()
     try:
         return jsonify(auto_create.request_voice(sid, data))
     except auto_create.AutoCreateError as exc:
@@ -544,7 +551,7 @@ def auto_voice_recording(sid):
 
 @app.route("/api/auto/<sid>/retry", methods=["POST"])
 def auto_retry(sid):
-    data = request.get_json(silent=True) or {}
+    data = json_body()
     try:
         return jsonify(auto_create.retry_step(sid, str(data.get("step") or "")))
     except auto_create.AutoCreateError as exc:
@@ -562,7 +569,7 @@ def auto_approve(sid):
 @app.route("/api/auto/<sid>/publish", methods=["POST"])
 def auto_publish(sid):
     """Publish an APPROVED Auto Create preview to the connected YouTube channel."""
-    data = request.get_json(silent=True) or {}
+    data = json_body()
     state = youtube_auth.status()
     if not state.get("connected"):
         return error("Connect your YouTube channel first.", 401)
@@ -609,7 +616,7 @@ def series_list():
 
 @app.route("/api/series", methods=["POST"])
 def series_save():
-    data = request.get_json(silent=True) or {}
+    data = json_body()
     try:
         return jsonify(views_engine.save_series(data))
     except ValueError as exc:
@@ -626,7 +633,7 @@ def series_delete(sid):
 
 @app.route("/api/series/<sid>/episode", methods=["POST"])
 def series_episode(sid):
-    data = request.get_json(silent=True) or {}
+    data = json_body()
     try:
         return jsonify(views_engine.build_episode(str(sid or ""), data))
     except ValueError as exc:
@@ -636,7 +643,7 @@ def series_episode(sid):
 # ------------------------------ Originality meter ---------------------------------
 @app.route("/api/originality/score", methods=["POST"])
 def originality_score():
-    data = request.get_json(silent=True) or {}
+    data = json_body()
     upload_id = str(data.get("upload_id") or "")
     upload_meta = read_upload_meta(upload_id)
     # The publish form may not know the licence yet: fall back to the selected source.
@@ -644,7 +651,12 @@ def originality_score():
         upload_meta = {**upload_meta, "license": "creativeCommon"}
     key = str(data.get("key") or "")
     if key and not upload_meta.get("source_video_id"):
-        upload_meta = {**upload_meta, "source_video_id": key}
+        # Only trust a client-supplied source key when the server-side sidecar agrees
+        # (its stored source URL names that same video). Otherwise ignore it.
+        match = re.search(r"(?:v=|youtu\.be/|shorts/)([A-Za-z0-9_-]{11})",
+                          str(upload_meta.get("source_url") or ""))
+        if match and match.group(1) == key:
+            upload_meta = {**upload_meta, "source_video_id": key}
     return jsonify(views_engine.score_originality(upload_id, data, upload_meta))
 
 
@@ -652,17 +664,26 @@ def originality_score():
 @app.route("/api/monetisation", methods=["GET"])
 def monetisation_status():
     force = request.args.get("force") in ("1", "true", "yes")
-    return jsonify({"ok": True, **views_engine.monetisation(force=force)})
+    try:
+        return jsonify({"ok": True, **views_engine.monetisation(force=force)})
+    except youtube_auth.YouTubeError as exc:
+        return jsonify({"ok": True, "ready": False, "message": str(exc)})
 
 
 @app.route("/api/monetisation/goal", methods=["POST"])
 def monetisation_goal():
-    data = request.get_json(silent=True) or {}
+    data = json_body()
     try:
         saved = views_engine.set_goal_date(data.get("goal_date") or "")
     except ValueError as exc:
         return error(str(exc))
-    return jsonify({"ok": True, **saved, "monetisation": views_engine.monetisation()})
+    try:
+        tracker = views_engine.monetisation()
+    except Exception:
+        app.logger.exception("Could not load the monetisation tracker after saving the goal date")
+        return jsonify({"ok": True, **saved, "monetisation": None,
+                        "monetisation_error": "Goal date saved, but the tracker could not load right now."})
+    return jsonify({"ok": True, **saved, "monetisation": tracker})
 
 
 @app.route("/oauth/youtube/start")
@@ -704,7 +725,7 @@ def youtube_publish():
     if not state.get("upload_allowed"):
         return error("This YouTube connection does not have upload permission. Disconnect and connect again, "
                      "and accept the upload permission on Google's screen.", 403)
-    data = request.get_json(silent=True) or {}
+    data = json_body()
     upload_id, filename = data.get("upload_id", ""), data.get("filename", "")
     if not ID_RE.match(upload_id) or not youtube_upload.CLIP_FILE_RE.match(filename):
         return error("That clip file is not valid.")
@@ -759,7 +780,7 @@ def ai_status():
 @app.route("/api/ai/settings", methods=["POST"])
 def ai_settings():
     try:
-        saved = ai_clips.save_config(request.get_json(silent=True) or {})
+        saved = ai_clips.save_config(json_body())
     except ValueError as exc:
         return error(str(exc))
     return jsonify({"ok": True, **saved})
@@ -768,7 +789,7 @@ def ai_settings():
 @app.route("/api/ai/test", methods=["POST"])
 def ai_test():
     """Test the form values without saving them first (a blank key uses the saved key)."""
-    data = request.get_json(silent=True) or {}
+    data = json_body()
     cfg = ai_clips.get_config()
     for key in ("provider", "base_url", "model"):
         if str(data.get(key) or "").strip():
@@ -787,7 +808,7 @@ def ai_test():
 # ------------------------------------------------------------------ attribution
 @app.route("/api/attribution/preview", methods=["POST"])
 def attribution_preview():
-    data = request.get_json(silent=True) or {}
+    data = json_body()
     try:
         attr = clean_attribution(data)
     except AttributionError as exc:
@@ -889,7 +910,7 @@ def sync_renders(upload_id):
     """
     if not ID_RE.match(upload_id) or find_upload(upload_id) is None:
         return error("Uploaded video not found.", 404)
-    data = request.get_json(silent=True) or {}
+    data = json_body()
     raw = data.get("formats")
     if not isinstance(raw, dict):
         return error("The rendered clip list is invalid.")
@@ -939,7 +960,7 @@ def sync_renders(upload_id):
 # ------------------------------------------------------------------ jobs
 @app.route("/api/jobs", methods=["POST"])
 def create_job():
-    data = request.get_json(silent=True) or {}
+    data = json_body()
     upload_id = data.get("upload_id", "")
     if find_upload(upload_id) is None:
         return error("Uploaded video not found. Please upload it again.", 404)
@@ -999,7 +1020,7 @@ def rerank(upload_id):
     """Re-rank using the saved analysis (fast, no re-transcribing). Used by 'Regenerate suggestions'."""
     if find_upload(upload_id) is None:
         return error("Uploaded video not found.", 404)
-    data = request.get_json(silent=True) or {}
+    data = json_body()
     fmt = data.get("format") if data.get("format") in ("vertical", "landscape") else "vertical"
     try:
         settings = clean_settings(data.get("settings"), fmt)
@@ -1033,7 +1054,7 @@ def source_info(upload_id):
 @app.route("/api/framing", methods=["POST"])
 def framing():
     """Find the speaker(s) for a clip so the Edit window can show where the camera will point."""
-    data = request.get_json(silent=True) or {}
+    data = json_body()
     try:
         info = source_info(data.get("upload_id", ""))
         if info is None:
@@ -1147,7 +1168,7 @@ def clean_clips(raw, duration):
 
 @app.route("/api/render", methods=["POST"])
 def render():
-    data = request.get_json(silent=True) or {}
+    data = json_body()
     upload_id = data.get("upload_id", "")
     path = find_upload(upload_id)
     if path is None:
@@ -1261,10 +1282,11 @@ def unexpected(exc):
         if exc.code and request.path.startswith(("/api/", "/media/")):
             return error(exc.description or "Request rejected.", exc.code)
         return exc
-    app.logger.exception("Unexpected error")
+    ref = uuid.uuid4().hex[:8]
+    app.logger.exception("Unexpected error [%s]", ref)
     if request.path.startswith(("/api/", "/media/")):
-        return error(f"Something went wrong on the server: {exc}", 500)
-    return "Something went wrong. Check the command window for details.", 500
+        return error(f"Something went wrong on the server (reference {ref}). Check the command window for details.", 500)
+    return f"Something went wrong (reference {ref}). Check the command window for details.", 500
 
 
 if __name__ == "__main__":
